@@ -463,9 +463,9 @@ function Set-Protection {
         $p = Get-MpPreference
         $ex = foreach ($t in 'Path', 'Process', 'Extension') { foreach ($v in $p."Exclusion$t") { if ($v) { [pscustomobject]@{ Type = $t; Value = $v } } } }
         # The scoring engine lives in C:\CyberPatriot - removing its exclusion can break the image.
-        $ex | Where-Object { $_.Value -match 'CyberPatriot' } | ForEach-Object { Say "  [=] Keeping exclusion $($_.Value) (scoring engine)" DarkGreen }
+        $ex | Where-Object { $_.Value -match 'CyberPatriot|Bluefire' } | ForEach-Object { Say "  [=] Keeping exclusion $($_.Value) (scoring engine)" DarkGreen }
         Head 'Defender exclusions to remove'
-        Select-Items ($ex | Where-Object { $_.Value -notmatch 'CyberPatriot' }) { "$($_.Type): $($_.Value)" } { $true } | ForEach-Object {
+        Select-Items ($ex | Where-Object { $_.Value -notmatch 'CyberPatriot|Bluefire' }) { "$($_.Type): $($_.Value)" } { $true } | ForEach-Object {
             $h = @{ "Exclusion$($_.Type)" = $_.Value }; Remove-MpPreference @h; Ok "Removed Defender exclusion $($_.Value)"
         }
         if ($Auto) {
@@ -653,12 +653,12 @@ $ToolFilePattern = 'nmap|wireshark|netcat|\bnc(64)?\b|ncat|mimikatz|hashcat|john
 function Get-ScanRoots {
     if (@($Cfg.ScanRoots).Count) { return @($Cfg.ScanRoots) }
     @(Get-ChildItem -LiteralPath "$env:SystemDrive\" -Directory -Force -ErrorAction SilentlyContinue |
-        Where-Object { $_.Name -notmatch '^(Windows|Windows\.old|Program Files|Program Files \(x86\)|ProgramData|\$.*|System Volume Information|Recovery|PerfLogs|Config\.Msi|Documents and Settings|cp-quarantine|CyberPatriot.*)$' } |
+        Where-Object { $_.Name -notmatch '^(Windows|Windows\.old|Program Files|Program Files \(x86\)|ProgramData|\$.*|System Volume Information|Recovery|PerfLogs|Config\.Msi|Documents and Settings|cp-quarantine|CyberPatriot.*|Bluefire.*)$' } |
         ForEach-Object { $_.FullName })
 }
 # README shares, KeepPaths and the scoring engine: listed, never auto-deleted.
 function Test-KeptPath($Path) {
-    if ("$Path" -match 'CyberPatriot|\\cp-quarantine\\') { return $true }
+    if ("$Path" -match 'CyberPatriot|Bluefire|\\cp-quarantine\\') { return $true }
     foreach ($k in @($Cfg.KeepPaths) + @($Cfg.Shares | ForEach-Object { $_.Path })) {
         if ($k -and "$Path".StartsWith("$k".TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) { return $true }
     }
@@ -671,7 +671,7 @@ function Find-BadFiles([string[]]$Roots) {
     $images = Ask 'Include images (jpg/png/...)?'
     Info 'Scanning...'
     $hits = Get-ChildItem $root -Recurse -File -Force -ErrorAction SilentlyContinue |
-        Where-Object { $_.FullName -notmatch '\\AppData\\Local\\(Microsoft|Packages|Temp\\.+\.tmp)|\\WinSxS\\|\\cp-quarantine\\|CyberPatriot|\\cp-log-|CyberPatriot-Toolkit|CP-Run\.ps1' } |
+        Where-Object { $_.FullName -notmatch '\\AppData\\Local\\(Microsoft|Packages|Temp\\.+\.tmp)|\\WinSxS\\|\\cp-quarantine\\|CyberPatriot|Bluefire|\\cp-log-|CyberPatriot-Toolkit|CP-Run\.ps1' } |
         ForEach-Object {
             $e = $_.Extension.TrimStart('.').ToLower()
             $why = if ($e -in $MediaExt) { 'media' } elseif ($images -and $e -in $ImageExt) { 'image' }
@@ -718,7 +718,7 @@ function Invoke-Review {
     # !! = netcat by name, or an UNSIGNED program running from C:\Windows (renamed netcat, e.g. System32\mfc.exe).
     Head 'Processes: backdoors (!!) and everything outside C:\Windows'
     $nc = '^(nc|nc64|ncat|netcat|socat)$'; $sig = @{}
-    $procs = Get-Process | Where-Object { ($_.Path -and $_.Path -notmatch '\\Windows Defender\\|CyberPatriot') -or $_.ProcessName -match $nc } | ForEach-Object {
+    $procs = Get-Process | Where-Object { ($_.Path -and $_.Path -notmatch '\\Windows Defender\\|CyberPatriot|Bluefire') -or $_.ProcessName -match $nc } | ForEach-Object {
         $bad = $_.ProcessName -match $nc
         if (-not $bad -and $_.Path -match '^C:\\Windows\\') {
             if (-not $sig.ContainsKey($_.Path)) { $sig[$_.Path] = "$((Get-AuthenticodeSignature -LiteralPath $_.Path -ErrorAction SilentlyContinue).Status)" }
@@ -741,16 +741,16 @@ function Invoke-Review {
         $p = Get-ItemProperty $k -ErrorAction SilentlyContinue
         if ($p) { $p.PSObject.Properties | Where-Object { $_.Name -notlike 'PS*' } | ForEach-Object { [pscustomobject]@{ Key = $k; Name = $_.Name; Cmd = $_.Value } } }
     }
-    Select-Items $run { "$($_.Name) = $($_.Cmd)" } { (CanDestroy) -and (Test-Suspect "$($_.Cmd)" '') } | ForEach-Object { Remove-ItemProperty $_.Key -Name $_.Name; Ok "Removed autorun $($_.Name)" }
+    Select-Items $run { "$($_.Name) = $($_.Cmd)" } { (CanDestroy) -and "$($_.Cmd)" -notmatch 'CyberPatriot|Bluefire' -and (Test-Suspect "$($_.Cmd)" '') } | ForEach-Object { Remove-ItemProperty $_.Key -Name $_.Name; Ok "Removed autorun $($_.Name)" }
 
     Head 'Startup folders'
     Select-Items (Get-ChildItem "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\StartUp\*", 'C:\Users\*\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\*' -Force -ErrorAction SilentlyContinue |
-        Where-Object { $_.Name -ne 'desktop.ini' }) { $_.FullName } { CanDestroy } | ForEach-Object { Move-ToQuarantine $_.FullName }
+        Where-Object { $_.Name -ne 'desktop.ini' }) { $_.FullName } { (CanDestroy) -and $_.FullName -notmatch 'CyberPatriot|Bluefire' } | ForEach-Object { Move-ToQuarantine $_.FullName }
 
     Head 'Scheduled tasks outside \Microsoft\'
     Select-Items (Get-ScheduledTask | Where-Object { $_.TaskPath -notlike '\Microsoft\*' }) {
         "{0}{1}  ->  {2} {3}" -f $_.TaskPath, $_.TaskName, ($_.Actions.Execute -join ';'), ($_.Actions.Arguments -join ';')
-    } { (CanDestroy) -and "$($_.TaskPath)$($_.TaskName) $($_.Actions.Execute)" -notmatch 'CyberPatriot' -and (Test-Suspect ($_.Actions.Execute -join ';') ($_.Actions.Arguments -join ';')) } | ForEach-Object {
+    } { (CanDestroy) -and "$($_.TaskPath)$($_.TaskName) $($_.Actions.Execute)" -notmatch 'CyberPatriot|Bluefire' -and (Test-Suspect ($_.Actions.Execute -join ';') ($_.Actions.Arguments -join ';')) } | ForEach-Object {
         $_ | Unregister-ScheduledTask -Confirm:$false -ErrorAction SilentlyContinue   # piping the object works for root-folder tasks too
         if (Get-ScheduledTask -TaskName $_.TaskName -TaskPath $_.TaskPath -ErrorAction SilentlyContinue) { Warn "Could not delete scheduled task $($_.TaskPath)$($_.TaskName)" } else { Ok "Deleted scheduled task $($_.TaskPath)$($_.TaskName)" }
     }
@@ -1270,9 +1270,9 @@ $GamePattern = 'minesweeper|solitaire|pinball|mahjong|\bchess|tetris|pac-?man|\b
 $RemoteToolPattern = 'teamviewer|anydesk|tightvnc|realvnc|ultravnc|\bvnc|ammyy|radmin|remote utilities|rustdesk|splashtop|logmein|screenconnect|' +
     '\bhfs\b|http file server|netcat|ncat|\bnc(64)?\.exe'
 $DefaultProgramDirs = '^(Common Files|Internet Explorer|Microsoft.*|ModifiableWindowsApps|MSBuild|Reference Assemblies|Windows.*|Uninstall Information|' +
-    'VMware|dotnet|PackageManagement|IIS.*|PowerShell|Hyper-V|CyberPatriot.*|desktop\.ini)$'
+    'VMware|dotnet|PackageManagement|IIS.*|PowerShell|Hyper-V|CyberPatriot.*|Bluefire.*|desktop\.ini)$'
 $DefaultRootDirs = '^(\$.*|Config\.Msi|Documents and Settings|inetpub|PerfLogs|Program Files|Program Files \(x86\)|ProgramData|Recovery|' +
-    'System Volume Information|Users|Windows|Windows\.old|OneDriveTemp|CyberPatriot.*|cp-quarantine|AFA.*)$'
+    'System Volume Information|Users|Windows|Windows\.old|OneDriveTemp|CyberPatriot.*|Bluefire.*|cp-quarantine|AFA.*)$'
 
 function Find-UnknownPrograms {
     $installed = @(Get-Installed)
@@ -1339,7 +1339,7 @@ function Remove-DefenderPolicyExclusions {
         $p = Get-ItemProperty $k -ErrorAction SilentlyContinue
         if (-not $p) { continue }
         foreach ($v in @($p.PSObject.Properties | Where-Object { $_.Name -notlike 'PS*' })) {
-            if ($v.Name -match 'CyberPatriot') { Say "  [=] Keeping policy exclusion $($v.Name) (scoring engine)" DarkGreen; continue }
+            if ($v.Name -match 'CyberPatriot|Bluefire') { Say "  [=] Keeping policy exclusion $($v.Name) (scoring engine)" DarkGreen; continue }
             Remove-ItemProperty -LiteralPath $k -Name $v.Name -ErrorAction SilentlyContinue
             Ok "Removed Defender POLICY exclusion ($sub): $($v.Name)"
         }
@@ -1357,7 +1357,7 @@ function Find-SensitiveFiles([string[]]$Roots, [string[]]$AutoRoots) {
     if (-not $Roots) { return }
     Info "Reading text files under: $($Roots -join ', ')"
     $hits = Get-ChildItem -LiteralPath $Roots -Recurse -File -Force -ErrorAction SilentlyContinue |
-        Where-Object { $_.Length -lt 5MB -and $_.Extension.TrimStart('.').ToLower() -in $TextExt -and $_.FullName -notmatch '\\AppData\\|CyberPatriot|cp-quarantine|Forensic|README|cp-log-|CP-Errors' } |
+        Where-Object { $_.Length -lt 5MB -and $_.Extension.TrimStart('.').ToLower() -in $TextExt -and $_.FullName -notmatch '\\AppData\\|CyberPatriot|Bluefire|cp-quarantine|Forensic|README|cp-log-|CP-Errors' } |
         ForEach-Object {
             $m = Select-String -LiteralPath $_.FullName -Pattern $SensitivePattern -List -ErrorAction SilentlyContinue | Select-Object -First 1
             if ($m) { [pscustomobject]@{ File = $_; Line = "$($m.Line)".Trim() } }
@@ -1426,7 +1426,7 @@ function Find-RenamedTools {
         if ($why) { [pscustomobject]@{ File = $f; Why = $why; Bad = $bad } }
     }
     foreach ($s in $sus) { Warn "$(if ($s.Bad) { 'BACKDOOR? ' })$($s.File.FullName) $($s.Why)" }
-    Select-Items $sus { "{0}{1}  - {2}" -f $(if ($_.Bad) { '!! ' } else { '' }), $_.File.FullName, $_.Why } { $_.Bad -and (CanDestroy) -and $_.File.FullName -notmatch 'CyberPatriot' } |
+    Select-Items $sus { "{0}{1}  - {2}" -f $(if ($_.Bad) { '!! ' } else { '' }), $_.File.FullName, $_.Why } { $_.Bad -and (CanDestroy) -and $_.File.FullName -notmatch 'CyberPatriot|Bluefire' } |
         ForEach-Object { Remove-Backdoor $_.File.FullName }
 }
 
@@ -1471,7 +1471,7 @@ function Show-Listeners($Snapshots = 3, $GapSeconds = 8) {
         if ($r.Flag -eq '!!') { Warn "LISTENING BACKDOOR? $line" } elseif ($r.Flag -or $r.Shots -lt $Snapshots) { Warn "Listener to check: $line" } else { Say "  $line" }
     }
     Info 'A known remote-tool port (AnyDesk 7070, TeamViewer 5938, VNC 5900) is that tool, not a backdoor: uninstall the tool.'
-    $rows | Where-Object { $_.Flag -eq '!!' -and $_.Path -and $_.Path -notmatch 'CyberPatriot' } | ForEach-Object {
+    $rows | Where-Object { $_.Flag -eq '!!' -and $_.Path -and $_.Path -notmatch 'CyberPatriot|Bluefire' } | ForEach-Object {
         if ((CanDestroy "remove listening backdoor $($_.Path)") -and (Ask "Remove $($_.Path) (listening on $($_.Port))?" $true)) { Remove-Backdoor $_.Path }
     }
 }
@@ -1756,7 +1756,7 @@ function Invoke-FinalCheck {
     if (Get-Command Get-MpComputerStatus -ErrorAction SilentlyContinue) {
         $mp = Get-MpComputerStatus -ErrorAction SilentlyContinue
         if ($mp -and $mp.RealTimeProtectionEnabled) { Ok 'Checked: Defender real-time protection on' } else { Warn 'Defender real-time protection is NOT on' }
-        $left = @((Get-MpPreference).ExclusionExtension) + @((Get-MpPreference).ExclusionPath) + @((Get-MpPreference).ExclusionProcess) | Where-Object { $_ -and $_ -notmatch 'CyberPatriot' }
+        $left = @((Get-MpPreference).ExclusionExtension) + @((Get-MpPreference).ExclusionPath) + @((Get-MpPreference).ExclusionProcess) | Where-Object { $_ -and $_ -notmatch 'CyberPatriot|Bluefire' }
         if ($left) { Warn "Defender exclusions still present: $($left -join ', ') (set by policy? check gpedit.msc > Microsoft Defender Antivirus > Exclusions)" }
     }
     foreach ($s in $GoodServices) {
