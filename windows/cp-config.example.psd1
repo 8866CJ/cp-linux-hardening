@@ -54,6 +54,8 @@
     # ---- Passwords ----
     ResetPasswords = $true   # give every README account except yours one new strong password (printed at the end)
     NewPassword = ''         # '' = generate one
+    KeepPasswords = @()      # README accounts whose password the README gives ("maren - password: ...") - never reset
+    ChangeAtLogon = @()      # README: "make sure X has to choose a new password the next time they log in"
 
     # ---- Windows Update ----
     WindowsUpdateMode = 4          # 4 = download and install automatically, 3 = download and ask, 2 = notify only

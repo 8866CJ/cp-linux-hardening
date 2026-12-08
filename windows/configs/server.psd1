@@ -43,10 +43,12 @@
     # Run key (the run removes those launchers itself). Moved to C:\cp-quarantine, not deleted.
     RemoveFiles = @('C:\ProgramData\PlotterQueueHelper.cmd', 'C:\ProgramData\DWGTrueViewHelper.cmd')
 
-    # $false: "Authorized administrators must be able to keep working" - a reset would change celestine's and
-    # magnus's passwords and break their Remote Desktop logins. Set the users' passwords by hand instead.
-    ResetPasswords = $false
+    # "All accounts other than your own should have strong passwords. Authorized administrators must be able to keep
+    # working." Everyone gets a new strong password except celestine and magnus, whose passwords the README gives.
+    ResetPasswords = $true
     NewPassword = ''
+    KeepPasswords = @('celestine', 'magnus')
+    ChangeAtLogon = @()
 
     WindowsUpdateMode = 4
     InstallWindowsUpdates = $false

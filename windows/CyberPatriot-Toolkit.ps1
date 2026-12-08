@@ -201,10 +201,16 @@ function Invoke-UserAudit($admins, $users) {
         if (-not $pw) { $pw = Get-NewPassword }
         foreach ($n in $all | Where-Object { $_ -ne $env:USERNAME }) {
             if (-not (Get-LocalUser -Name $n -ErrorAction SilentlyContinue)) { continue }
-            Set-LocalUser -Name $n -Password $pw -PasswordNeverExpires $false -UserMayChangePassword $true
+            # KeepPasswords: the README gave these passwords (admins who must keep working) - fix the flags, keep the password.
+            if ($n -in @($Cfg.KeepPasswords)) { Set-LocalUser -Name $n -PasswordNeverExpires $false -UserMayChangePassword $true }
+            else { Set-LocalUser -Name $n -Password $pw -PasswordNeverExpires $false -UserMayChangePassword $true }
             net user "$n" /passwordreq:yes | Out-Null
-            Ok "Secured account $n"
+            Ok "Secured account $n$(if ($n -in @($Cfg.KeepPasswords)) { ' (README password kept)' })"
         }
+    }
+    foreach ($n in @($Cfg.ChangeAtLogon)) {   # README: "make sure X has to choose a new password at next logon"
+        net user "$n" /logonpasswordchg:yes | Out-Null
+        if ($LASTEXITCODE -eq 0) { Ok "$n must change password at next logon (README)" } else { Warn "$n : could not tick 'must change password at next logon'" }
     }
     if (Ask "Tick 'User must change password at next logon' for all authorized users except you?") {
         foreach ($n in $all | Where-Object { $_ -ne $env:USERNAME }) {
@@ -714,6 +720,13 @@ function Move-ToQuarantine($Path) {
     try { Move-Item -LiteralPath $Path $dest -Force -ErrorAction Stop; Ok "Removed $Path (moved to $dest)" } catch { Warn "Could not remove $Path : $($_.Exception.Message)" }
 }
 function Test-Suspect($exe, $cmdline) { ("$exe $cmdline" -match $SuspectCmd) -or ($exe -and $exe -notmatch $TrustedExe) }
+# After its task / Run entry is removed, the script or program it launched goes to C:\cp-quarantine too
+# (left behind, it is still a backdoor and still scored). Never touches Windows, Program Files or the scoring engine.
+function Remove-LaunchTarget($CmdLine) {
+    foreach ($m in [regex]::Matches([Environment]::ExpandEnvironmentVariables("$CmdLine"), '[A-Za-z]:\\[^"<>|*?\r\n]+?\.(cmd|bat|ps1|vbs|js|hta|exe)\b')) {
+        if ($m.Value -notmatch '^[A-Za-z]:\\(Windows|Program Files)' -and $m.Value -notmatch 'CyberPatriot|Bluefire') { Move-ToQuarantine $m.Value }
+    }
+}
 function Invoke-Review {
     Head 'Non-default SMB shares'
     Select-Items (Get-SmbShare | Where-Object { $_.Name -notmatch $KeepShares }) { "$($_.Name) -> $($_.Path)" } { $true } |
@@ -745,7 +758,7 @@ function Invoke-Review {
         $p = Get-ItemProperty $k -ErrorAction SilentlyContinue
         if ($p) { $p.PSObject.Properties | Where-Object { $_.Name -notlike 'PS*' } | ForEach-Object { [pscustomobject]@{ Key = $k; Name = $_.Name; Cmd = $_.Value } } }
     }
-    Select-Items $run { "$($_.Name) = $($_.Cmd)" } { (CanDestroy) -and "$($_.Cmd)" -notmatch 'CyberPatriot|Bluefire' -and (Test-Suspect "$($_.Cmd)" '') } | ForEach-Object { Remove-ItemProperty $_.Key -Name $_.Name; Ok "Removed autorun $($_.Name)" }
+    Select-Items $run { "$($_.Name) = $($_.Cmd)" } { (CanDestroy) -and "$($_.Cmd)" -notmatch 'CyberPatriot|Bluefire' -and (Test-Suspect "$($_.Cmd)" '') } | ForEach-Object { Remove-ItemProperty $_.Key -Name $_.Name; Ok "Removed autorun $($_.Name)"; Remove-LaunchTarget $_.Cmd }
 
     Head 'Startup folders'
     Select-Items (Get-ChildItem "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\StartUp\*", 'C:\Users\*\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\*' -Force -ErrorAction SilentlyContinue |
@@ -756,7 +769,8 @@ function Invoke-Review {
         "{0}{1}  ->  {2} {3}" -f $_.TaskPath, $_.TaskName, ($_.Actions.Execute -join ';'), ($_.Actions.Arguments -join ';')
     } { (CanDestroy) -and "$($_.TaskPath)$($_.TaskName) $($_.Actions.Execute)" -notmatch 'CyberPatriot|Bluefire' -and (Test-Suspect ($_.Actions.Execute -join ';') ($_.Actions.Arguments -join ';')) } | ForEach-Object {
         $_ | Unregister-ScheduledTask -Confirm:$false -ErrorAction SilentlyContinue   # piping the object works for root-folder tasks too
-        if (Get-ScheduledTask -TaskName $_.TaskName -TaskPath $_.TaskPath -ErrorAction SilentlyContinue) { Warn "Could not delete scheduled task $($_.TaskPath)$($_.TaskName)" } else { Ok "Deleted scheduled task $($_.TaskPath)$($_.TaskName)" }
+        if (Get-ScheduledTask -TaskName $_.TaskName -TaskPath $_.TaskPath -ErrorAction SilentlyContinue) { Warn "Could not delete scheduled task $($_.TaskPath)$($_.TaskName)" }
+        else { Ok "Deleted scheduled task $($_.TaskPath)$($_.TaskName)"; Remove-LaunchTarget "$($_.Actions.Execute) $($_.Actions.Arguments)" }
     }
 
     Head 'Image File Execution Options debuggers (sticky-keys style backdoors)'
@@ -1213,7 +1227,7 @@ function Use-CpConfig($Path) {
         ForensicsDone = $false; ResetPasswords = $true; NewPassword = ''
         RemoveSoftware = @(); RemoveFiles = @(); ScanRoots = @(); KeepPaths = @()
         WindowsUpdateMode = 4; InstallWindowsUpdates = $false; DisableOneDrive = $true
-        QuarantineSensitiveInShares = $true
+        QuarantineSensitiveInShares = $true; KeepPasswords = @(); ChangeAtLogon = @()
     }
     foreach ($k in @($c.Keys)) {
         if (-not $d.ContainsKey($k)) { Warn "config: unknown setting '$k' - check the spelling against cp-config.example.psd1" }
@@ -1740,6 +1754,54 @@ function Set-ReadmeShare($Share) {
     if ($LASTEXITCODE -eq 0) { Ok "$name folder ACL: only Administrators can change contents" } else { Warn "icacls failed ($LASTEXITCODE)" }
     if (Get-ChildItem $path -Force -ErrorAction SilentlyContinue) { icacls "$path\*" /reset /T /C /Q | Out-Null; Ok "$name files now inherit the folder ACL" }
     Show-NonAdminWrite $path
+}
+
+# ==============================================================================
+# 32. Planted permissions on business folders ("permissions nobody remembers setting")
+#     Removes explicit (not inherited) Allow/Deny entries for Everyone, Anonymous, Guests and any local account that
+#     is not in the README (including deleted ones, which show as a bare SID), and gives such owners' items back to
+#     Administrators. Inherited permissions and README accounts are left exactly as they are.
+# ==============================================================================
+function Repair-FolderAcl($Root) {
+    if (-not (Test-Path -LiteralPath $Root)) { return }
+    $allowed = @($Cfg.Admins) + @($Cfg.Users) + $env:USERNAME
+    $adminSid = New-Object Security.Principal.SecurityIdentifier 'S-1-5-32-544'
+    $notOk = {
+        param($ref)
+        $sid = try { $ref.Translate([Security.Principal.SecurityIdentifier]).Value } catch { "$ref" }
+        $name = "$ref" -replace '^.*\\'
+        if ($sid -in 'S-1-1-0', 'S-1-5-7', 'S-1-5-32-546' -or $sid -match '^S-1-5-21-.*-501$') { return 'Everyone/Anonymous/Guests' }
+        if ($sid -match '^S-1-5-21-' -and $sid -notmatch '-500$' -and $name -notin $allowed) { return 'not a README account' }
+    }
+    $n = 0
+    foreach ($item in @(Get-Item -LiteralPath $Root -Force) + @(Get-ChildItem -LiteralPath $Root -Recurse -Force -ErrorAction SilentlyContinue)) {
+        $n++
+        $acl = Get-Acl -LiteralPath $item.FullName; $changed = $false
+        foreach ($ace in @($acl.Access | Where-Object { -not $_.IsInherited })) {
+            $why = & $notOk $ace.IdentityReference
+            if ($why) { [void]$acl.RemoveAccessRuleSpecific($ace); $changed = $true; Ok "$($item.FullName): removed $($ace.AccessControlType) $($ace.FileSystemRights) for $($ace.IdentityReference) ($why)" }
+        }
+        $ownWhy = & $notOk ([Security.Principal.NTAccount]"$($acl.Owner)")
+        if (-not $acl.Owner -or $acl.Owner -match '^S-1-') { $ownWhy = 'unknown owner' }
+        if ($ownWhy) { $acl.SetOwner($adminSid); $changed = $true; Ok "$($item.FullName): owner $($acl.Owner) -> Administrators ($ownWhy)" }
+        if ($changed) { try { Set-Acl -LiteralPath $item.FullName $acl -ErrorAction Stop } catch { Warn "$($item.FullName): $($_.Exception.Message)" } }
+    }
+    Info "Checked permissions on $n files and folders under $Root"
+}
+
+# README needs file and/or printer sharing: Server service and Spooler stay on (critical services), the
+# "File and Printer Sharing" firewall rules are opened (the firewall now blocks inbound by default), and with
+# printing critical every real printer is shared.
+function Enable-FileAndPrinterSharing([switch]$Printers) {
+    Get-NetFirewallRule -Group '@FirewallAPI.dll,-28502' -Direction Inbound -ErrorAction SilentlyContinue | Enable-NetFirewallRule
+    Enable-NetAdapterBinding -Name * -ComponentID ms_server -ErrorAction SilentlyContinue
+    Ok 'Firewall: File and Printer Sharing allowed in; File and Printer Sharing bound to the network adapters'
+    if (-not $Printers) { return }
+    foreach ($p in @(Get-Printer -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch 'PDF|XPS|OneNote|Fax' -and $_.Type -eq 'Local' })) {
+        if ($p.Shared) { Say "  [=] Printer '$($p.Name)' shared as '$($p.ShareName)'" DarkGreen; continue }
+        $share = if ($p.ShareName) { $p.ShareName } else { $p.Name }
+        try { Set-Printer -Name $p.Name -Shared $true -ShareName $share -ErrorAction Stop; Ok "Shared printer '$($p.Name)' as '$share'" } catch { Warn "Could not share printer '$($p.Name)': $($_.Exception.Message)" }
+    }
 }
 
 # ==============================================================================

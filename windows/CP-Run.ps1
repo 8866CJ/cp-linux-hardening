@@ -124,6 +124,8 @@ Step 'Backdoors, autoruns, tasks, shares, hosts, listeners' { Invoke-Review }
 Step 'Network adapters' { Set-NetworkAdapters $KeepBindings }
 if ($IisCritical) { Step 'IIS (critical): directory browsing off + hardening' { Set-IIS } }
 foreach ($sh in $Cfg.Shares) { Step "README share $($sh.Name)" { Set-ReadmeShare $sh } }
+if ('LanmanServer' -in $GoodServices -or 'Spooler' -in $GoodServices) { Step 'File and printer sharing (critical)' { Enable-FileAndPrinterSharing -Printers:('Spooler' -in $GoodServices) } }
+foreach ($kp in @($Cfg.KeepPaths) + $sharePaths) { Step "Planted permissions under $kp" { if (CanDestroy "fix permissions under $kp") { Repair-FolderAcl $kp } } }
 Step 'Windows Update policy' { Set-WindowsUpdatePolicy $Cfg.WindowsUpdateMode }
 if ($Cfg.InstallWindowsUpdates) { Step 'Windows security updates (new window, no feature updates)' { Start-InNewWindow 'Windows security updates' 'Install-SecurityUpdates' } }
 Step 'Action Center' { Set-ActionCenter }
@@ -133,7 +135,7 @@ Step 'Final check' { Invoke-FinalCheck }
 
 Head 'Done'
 Ok "Automatic run finished in $([int]((Get-Date) - $t0).TotalSeconds)s"
-if ($Cfg.ResetPasswords -ne $false) { Say "  [*] New password for every README account except you: $AutoPassword" Yellow; Add-Content $Log "[*] New password: $AutoPassword" }
+if ($Cfg.ResetPasswords -ne $false) { Say "  [*] New password for every README account except you$(if (@($Cfg.KeepPasswords).Count) { ' and ' + ($Cfg.KeepPasswords -join ', ') }): $AutoPassword" Yellow; Add-Content $Log "[*] New password: $AutoPassword" }
 Save-ErrorReport 'Main run'
 Info "Error report: $ErrorReport  <- READ THIS. Every [!] line is something a person has to decide."
 Info 'Still running in other windows: app updates, Windows features, Defender scan.'
