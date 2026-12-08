@@ -29,6 +29,9 @@ Every value comes from the README text. Never add an account, service or program
 | Business files that must not be removed | `KeepPaths` | Full folder paths. |
 | "Do not install feature updates" | `InstallWindowsUpdates = $false` | Say in your reply that `$true` installs security updates only. |
 | README needs OneDrive | `DisableOneDrive = $false` | |
+| An admin or user listed with "password: ..." | `KeepPasswords` | Names only, never the password. These keep their README password; everyone else is reset. |
+| "Make sure X has to choose a new password next time they log in" | `ChangeAtLogon = @('X')` | |
+| Forensics answers worked out from the user's Forensics-Report | `ForensicsAnswers = @{ 1 = '...'; 2 = '...' }` | Question number = the number in the file name. Leave out hash/decode questions: the script solves them on the VM. |
 
 Leave alone on a first config: `ForensicsDone = $false` (unless the user says forensics are answered), `RemoveSoftware = @()`, `RemoveFiles = @()`, `ResetPasswords = $true`, `NewPassword = ''`, `WindowsUpdateMode = 4`, `ScanRoots = @()`.
 

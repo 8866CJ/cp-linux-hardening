@@ -14,14 +14,19 @@
 #>
 param(
     [string]$Config,
-    [switch]$Audit
+    [switch]$Audit,
+    [switch]$ForensicsDone   # same as ForensicsDone = $true in the config, without editing it
 )
 
+$NoOptions = $PSBoundParameters.Count -eq 0   # read now: dot-sourcing the toolkit below resets $PSBoundParameters
+# The elevated relaunch starts in System32, so a relative -Config path must be made absolute first.
+if ($Config -and (Test-Path -LiteralPath $Config)) { $Config = (Resolve-Path -LiteralPath $Config).Path }
 $me = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
 if (-not $me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     $extra = ''
     if ($Config) { $extra += " -Config `"$Config`"" }
     if ($Audit)  { $extra += ' -Audit' }
+    if ($ForensicsDone) { $extra += ' -ForensicsDone' }
     Start-Process powershell.exe "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`"$extra" -Verb RunAs
     exit
 }
@@ -29,12 +34,42 @@ $Toolkit = Join-Path $PSScriptRoot 'CyberPatriot-Toolkit.ps1'
 if (-not (Test-Path $Toolkit)) { Write-Host "CyberPatriot-Toolkit.ps1 must be in the same folder as this script ($PSScriptRoot)." -ForegroundColor Red; Read-Host; exit 1 }
 . $Toolkit
 
+# No options given: a menu, so nothing long has to be typed on the VM.
+if ($NoOptions) {
+    $cfgs = @(Get-ChildItem -LiteralPath $PSScriptRoot -Filter 'cp-config.psd1' -File) + @(Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'configs') -Filter '*.psd1' -File -ErrorAction SilentlyContinue)
+    if (-not $cfgs) { Warn 'No config found (cp-config.psd1 or configs\*.psd1).'; Read-Host "`n  Press Enter to close" | Out-Null; exit 1 }
+    Say "`n  CYBERPATRIOT AUTOMATIC RUN" White
+    if ($cfgs.Count -eq 1) { $Config = $cfgs[0].FullName }
+    else {
+        for ($i = 0; $i -lt $cfgs.Count; $i++) { Say ("   {0}) {1}" -f ($i + 1), $cfgs[$i].Name) }
+        $n = 0; if (-not [int]::TryParse((Read-Host '  Config for this image'), [ref]$n) -or $n -lt 1 -or $n -gt $cfgs.Count) { exit }
+        $Config = $cfgs[$n - 1].FullName
+    }
+    Say "  Config: $Config" DarkGray
+    Say '   1) Audit - shows what would change, changes nothing'
+    Say '   2) Forensics report - evidence for every Forensics Question (opens Notepad)'
+    Say '   3) Answer the Forensics Questions only (config ForensicsAnswers + hash/decode questions it can solve)'
+    Say '   4) EVERYTHING: answer the Forensics Questions, then full run'
+    Say '   5) Full run without removing anything forensics might need (users, files, programs, backdoors)'
+    $choice = Read-Host '  Choose'
+    switch ($choice) {
+        '1' { $Audit = $true }
+        '2' { & (Join-Path $PSScriptRoot 'Forensics-Report.ps1'); Read-Host "`n  Press Enter to close" | Out-Null; exit }
+        '3' { }
+        '4' { $ForensicsDone = $true }
+        '5' { }
+        default { exit }
+    }
+}
+
 if (-not $Config) { $Config = Join-Path $PSScriptRoot 'cp-config.psd1' }
 if (-not (Test-Path $Config)) {
     Warn "No config at $Config. Copy cp-config.example.psd1 to cp-config.psd1 and fill it in from the README."
     Read-Host "`n  Press Enter to close" | Out-Null; exit 1
 }
 try { Use-CpConfig (Resolve-Path $Config).Path } catch { Warn "The config could not be read: $($_.Exception.Message)"; Read-Host "`n  Press Enter to close" | Out-Null; exit 1 }
+if ($ForensicsDone) { $Cfg.ForensicsDone = $true }
+if ($choice -eq '3') { Head 'Forensics answers'; Set-ForensicsAnswers; Read-Host "`n  Press Enter to close" | Out-Null; exit }
 if (-not (Test-CpConfig)) {
     Warn 'The config failed its checks (see above). Nothing was changed.'
     Read-Host "`n  Press Enter to close" | Out-Null; exit 1
@@ -104,6 +139,7 @@ if (-not $Cfg.ForensicsDone) {
     Say '  Answer the forensics questions, set ForensicsDone = $true in the config, and run again.' Yellow
 }
 
+Step 'Forensics answers (before anything is fixed)' { Set-ForensicsAnswers }
 Step 'VMware copy and paste' { Start-VmwareUserAgent }
 if ($Cfg.UpdateApps.Count) { Step 'README app updates (new window)' { Start-NamedAppUpdates $Cfg.UpdateApps } }
 Step 'Windows features (new window)' { Start-FeatureRemoval }
@@ -117,11 +153,13 @@ Step 'Remote Desktop' { Set-ReadmeRdp }
 Step 'Services' { Set-Services }
 Step 'Prohibited software, unknown program folders, old versions' { Remove-BadSoftware }
 Step 'Prohibited files (whole drive)' { Find-BadFiles }
-Step 'Files containing passwords or personal data' { Find-SensitiveFiles (@('C:\Users') + $sharePaths + @(Get-IisRoots)) $sharePaths }
+Step 'Files containing passwords or personal data' { Find-SensitiveFiles (@('C:\Users') + $sharePaths + @(Get-IisRoots)) (@('C:\Users') + $sharePaths) }
 Step 'Backdoors, autoruns, tasks, shares, hosts, listeners' { Invoke-Review }
 Step 'Network adapters' { Set-NetworkAdapters $KeepBindings }
 if ($IisCritical) { Step 'IIS (critical): directory browsing off + hardening' { Set-IIS } }
 foreach ($sh in $Cfg.Shares) { Step "README share $($sh.Name)" { Set-ReadmeShare $sh } }
+if ('LanmanServer' -in $GoodServices -or 'Spooler' -in $GoodServices) { Step 'File and printer sharing (critical)' { Enable-FileAndPrinterSharing -Printers:('Spooler' -in $GoodServices) } }
+foreach ($kp in @($Cfg.KeepPaths) + $sharePaths) { Step "Planted permissions under $kp" { if (CanDestroy "fix permissions under $kp") { Repair-FolderAcl $kp } } }
 Step 'Windows Update policy' { Set-WindowsUpdatePolicy $Cfg.WindowsUpdateMode }
 if ($Cfg.InstallWindowsUpdates) { Step 'Windows security updates (new window, no feature updates)' { Start-InNewWindow 'Windows security updates' 'Install-SecurityUpdates' } }
 Step 'Action Center' { Set-ActionCenter }
@@ -131,7 +169,7 @@ Step 'Final check' { Invoke-FinalCheck }
 
 Head 'Done'
 Ok "Automatic run finished in $([int]((Get-Date) - $t0).TotalSeconds)s"
-if ($Cfg.ResetPasswords -ne $false) { Say "  [*] New password for every README account except you: $AutoPassword" Yellow; Add-Content $Log "[*] New password: $AutoPassword" }
+if ($Cfg.ResetPasswords -ne $false) { Say "  [*] New password for every README account except you$(if (@($Cfg.KeepPasswords).Count) { ' and ' + ($Cfg.KeepPasswords -join ', ') }): $AutoPassword" Yellow; Add-Content $Log "[*] New password: $AutoPassword" }
 Save-ErrorReport 'Main run'
 Info "Error report: $ErrorReport  <- READ THIS. Every [!] line is something a person has to decide."
 Info 'Still running in other windows: app updates, Windows features, Defender scan.'
