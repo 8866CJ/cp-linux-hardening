@@ -648,6 +648,10 @@ $SuspectName = 'pass(word|wd)?s?|cred|secret|hack|crack|keygen|backdoor|payload|
 $ToolFilePattern = 'nmap|wireshark|netcat|\bnc(64)?\b|ncat|mimikatz|hashcat|john|ophcrack|\bcain\b|hydra|aircrack|metasploit|burp|nessus|keygen|crack|backdoor|payload|exploit|\.torrent$' +
     '|sharphound|bloodhound|rubeus|lazagne|powersploit|pwdump|fgdump|psexec|\bhfs\b|winpeas|seatbelt|kerbrute|chisel|ngrok'
 
+# Never scanned for files: "All Users" and "Default User" are links to ProgramData / Default (which the scan skips, but
+# Get-ChildItem follows the link), and these scripts' own folder and download.
+$NotScanned = '\\Users\\(All Users|Default User|Default)\\|\\cp-linux-hardening[^\\]*\\|\\Desktop\\cp\.zip$|Forensics-Report'
+
 # Whole system drive except Windows and the program folders (those are covered by the unknown-program check).
 # The first version only looked in C:\Users, which is why C:\HFS and files in C:\inetpub went unseen.
 function Get-ScanRoots {
@@ -671,7 +675,7 @@ function Find-BadFiles([string[]]$Roots) {
     $images = Ask 'Include images (jpg/png/...)?'
     Info 'Scanning...'
     $hits = Get-ChildItem $root -Recurse -File -Force -ErrorAction SilentlyContinue |
-        Where-Object { $_.FullName -notmatch '\\AppData\\Local\\(Microsoft|Packages|Temp\\.+\.tmp)|\\WinSxS\\|\\cp-quarantine\\|CyberPatriot|Bluefire|\\cp-log-|CyberPatriot-Toolkit|CP-Run\.ps1' } |
+        Where-Object { $_.FullName -notmatch '\\AppData\\Local\\(Microsoft|Packages|Temp\\.+\.tmp)|\\WinSxS\\|\\cp-quarantine\\|CyberPatriot|Bluefire|\\cp-log-|CyberPatriot-Toolkit|CP-Run\.ps1|' + $NotScanned } |
         ForEach-Object {
             $e = $_.Extension.TrimStart('.').ToLower()
             $why = if ($e -in $MediaExt) { 'media' } elseif ($images -and $e -in $ImageExt) { 'image' }
@@ -999,6 +1003,7 @@ function Set-ActionCenter {
     Remove-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows Defender Security Center\Notifications' -Name DisableNotifications -ErrorAction SilentlyContinue
     Remove-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Security Center' -Name AntiVirusDisableNotify, FirewallDisableNotify, UpdatesDisableNotify, AntiVirusOverride, FirewallOverride -ErrorAction SilentlyContinue
     Ok 'Action Center / notification center / Security Center notifications enabled'
+    if (-not (Get-Service wscsvc -ErrorAction SilentlyContinue)) { Info 'No Security Center service on this edition (normal on Windows Server)'; return }
     sc.exe config wscsvc start= delayed-auto | Out-Null; Start-Service wscsvc -ErrorAction SilentlyContinue
     if ((Get-Service wscsvc -ErrorAction SilentlyContinue).Status -eq 'Running') { Ok 'Security Center service (wscsvc) running' } else { Warn 'Security Center service (wscsvc) not running - check services.msc' }
 }
@@ -1357,7 +1362,7 @@ function Find-SensitiveFiles([string[]]$Roots, [string[]]$AutoRoots) {
     if (-not $Roots) { return }
     Info "Reading text files under: $($Roots -join ', ')"
     $hits = Get-ChildItem -LiteralPath $Roots -Recurse -File -Force -ErrorAction SilentlyContinue |
-        Where-Object { $_.Length -lt 5MB -and $_.Extension.TrimStart('.').ToLower() -in $TextExt -and $_.FullName -notmatch '\\AppData\\|CyberPatriot|Bluefire|cp-quarantine|Forensic|README|cp-log-|CP-Errors' } |
+        Where-Object { $_.Length -lt 5MB -and $_.Extension.TrimStart('.').ToLower() -in $TextExt -and $_.FullName -notmatch '\\AppData\\|CyberPatriot|Bluefire|cp-quarantine|Forensic|README|cp-log-|CP-Errors|' + $NotScanned } |
         ForEach-Object {
             $m = Select-String -LiteralPath $_.FullName -Pattern $SensitivePattern -List -ErrorAction SilentlyContinue | Select-Object -First 1
             if ($m) { [pscustomobject]@{ File = $_; Line = "$($m.Line)".Trim() } }
@@ -1458,7 +1463,8 @@ function Show-Listeners($Snapshots = 3, $GapSeconds = 8) {
             $sig = "$((Get-AuthenticodeSignature -LiteralPath $r.Path -ErrorAction SilentlyContinue).Status)"
         }
         $flag = ''
-        if ($r.Name -match $NcOrig -or $orig -match $NcOrig) { $flag = '!!' }
+        if ($r.Path -match 'CyberPatriot|Bluefire') { }   # scoring engine
+        elseif ($r.Name -match $NcOrig -or $orig -match $NcOrig) { $flag = '!!' }
         elseif ($r.Path -and $sig -ne 'Valid' -and $r.Path -match '^[A-Za-z]:\\Windows\\') { $flag = '!!' }
         elseif ($r.Path -and $sig -ne 'Valid') { $flag = '? ' }
         $r | Add-Member NoteProperty Orig $orig -PassThru | Add-Member NoteProperty Sig $sig -PassThru | Add-Member NoteProperty Flag $flag -PassThru
