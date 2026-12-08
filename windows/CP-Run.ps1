@@ -14,9 +14,11 @@
 #>
 param(
     [string]$Config,
-    [switch]$Audit
+    [switch]$Audit,
+    [switch]$ForensicsDone   # same as ForensicsDone = $true in the config, without editing it
 )
 
+$NoOptions = $PSBoundParameters.Count -eq 0   # read now: dot-sourcing the toolkit below resets $PSBoundParameters
 # The elevated relaunch starts in System32, so a relative -Config path must be made absolute first.
 if ($Config -and (Test-Path -LiteralPath $Config)) { $Config = (Resolve-Path -LiteralPath $Config).Path }
 $me = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
@@ -24,6 +26,7 @@ if (-not $me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     $extra = ''
     if ($Config) { $extra += " -Config `"$Config`"" }
     if ($Audit)  { $extra += ' -Audit' }
+    if ($ForensicsDone) { $extra += ' -ForensicsDone' }
     Start-Process powershell.exe "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`"$extra" -Verb RunAs
     exit
 }
@@ -31,12 +34,38 @@ $Toolkit = Join-Path $PSScriptRoot 'CyberPatriot-Toolkit.ps1'
 if (-not (Test-Path $Toolkit)) { Write-Host "CyberPatriot-Toolkit.ps1 must be in the same folder as this script ($PSScriptRoot)." -ForegroundColor Red; Read-Host; exit 1 }
 . $Toolkit
 
+# No options given: a menu, so nothing long has to be typed on the VM.
+if ($NoOptions) {
+    $cfgs = @(Get-ChildItem -LiteralPath $PSScriptRoot -Filter 'cp-config.psd1' -File) + @(Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'configs') -Filter '*.psd1' -File -ErrorAction SilentlyContinue)
+    if (-not $cfgs) { Warn 'No config found (cp-config.psd1 or configs\*.psd1).'; Read-Host "`n  Press Enter to close" | Out-Null; exit 1 }
+    Say "`n  CYBERPATRIOT AUTOMATIC RUN" White
+    if ($cfgs.Count -eq 1) { $Config = $cfgs[0].FullName }
+    else {
+        for ($i = 0; $i -lt $cfgs.Count; $i++) { Say ("   {0}) {1}" -f ($i + 1), $cfgs[$i].Name) }
+        $n = 0; if (-not [int]::TryParse((Read-Host '  Config for this image'), [ref]$n) -or $n -lt 1 -or $n -gt $cfgs.Count) { exit }
+        $Config = $cfgs[$n - 1].FullName
+    }
+    Say "  Config: $Config" DarkGray
+    Say '   1) Audit - shows what would change, changes nothing'
+    Say '   2) Forensics report - evidence for every Forensics Question (opens Notepad)'
+    Say '   3) Full run - forensics NOT answered yet (removes no users, files, programs or backdoors)'
+    Say '   4) Full run - forensics answered and saved'
+    switch (Read-Host '  Choose') {
+        '1' { $Audit = $true }
+        '2' { & (Join-Path $PSScriptRoot 'Forensics-Report.ps1'); Read-Host "`n  Press Enter to close" | Out-Null; exit }
+        '3' { }
+        '4' { $ForensicsDone = $true }
+        default { exit }
+    }
+}
+
 if (-not $Config) { $Config = Join-Path $PSScriptRoot 'cp-config.psd1' }
 if (-not (Test-Path $Config)) {
     Warn "No config at $Config. Copy cp-config.example.psd1 to cp-config.psd1 and fill it in from the README."
     Read-Host "`n  Press Enter to close" | Out-Null; exit 1
 }
 try { Use-CpConfig (Resolve-Path $Config).Path } catch { Warn "The config could not be read: $($_.Exception.Message)"; Read-Host "`n  Press Enter to close" | Out-Null; exit 1 }
+if ($ForensicsDone) { $Cfg.ForensicsDone = $true }
 if (-not (Test-CpConfig)) {
     Warn 'The config failed its checks (see above). Nothing was changed.'
     Read-Host "`n  Press Enter to close" | Out-Null; exit 1
@@ -119,7 +148,7 @@ Step 'Remote Desktop' { Set-ReadmeRdp }
 Step 'Services' { Set-Services }
 Step 'Prohibited software, unknown program folders, old versions' { Remove-BadSoftware }
 Step 'Prohibited files (whole drive)' { Find-BadFiles }
-Step 'Files containing passwords or personal data' { Find-SensitiveFiles (@('C:\Users') + $sharePaths + @(Get-IisRoots)) $sharePaths }
+Step 'Files containing passwords or personal data' { Find-SensitiveFiles (@('C:\Users') + $sharePaths + @(Get-IisRoots)) (@('C:\Users') + $sharePaths) }
 Step 'Backdoors, autoruns, tasks, shares, hosts, listeners' { Invoke-Review }
 Step 'Network adapters' { Set-NetworkAdapters $KeepBindings }
 if ($IisCritical) { Step 'IIS (critical): directory browsing off + hardening' { Set-IIS } }

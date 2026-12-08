@@ -325,6 +325,8 @@ function Set-SecurityOptions {
         @($srv, 'SMB1', 0, 'SMBv1 server off'),
         @($wks, 'RequireSecuritySignature', 1, 'SMB client: always sign'),
         @($wks, 'EnablePlainTextPassword', 0, 'No unencrypted passwords to SMB servers'),
+        @($wks, 'AllowInsecureGuestAuth', 0, 'SMB client: insecure guest logons blocked'),
+        @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\LanmanWorkstation', 'AllowInsecureGuestAuth', 0, 'SMB client policy: insecure guest logons blocked'),
         @($sys, 'EnableLUA', 1, 'UAC on'),
         @($sys, 'ConsentPromptBehaviorAdmin', 2, 'UAC: prompt admins on secure desktop'),
         @($sys, 'ConsentPromptBehaviorUser', 0, 'UAC: auto-deny elevation for standard users'),
@@ -667,9 +669,9 @@ function Get-ScanRoots {
         ForEach-Object { $_.FullName })
 }
 # README shares, KeepPaths and the scoring engine: listed, never auto-deleted.
-function Test-KeptPath($Path) {
+function Test-KeptPath($Path, [bool]$SharesToo = $true) {
     if ("$Path" -match 'CyberPatriot|Bluefire|\\cp-quarantine\\') { return $true }
-    foreach ($k in @($Cfg.KeepPaths) + @($Cfg.Shares | ForEach-Object { $_.Path })) {
+    foreach ($k in @($Cfg.KeepPaths) + $(if ($SharesToo) { @($Cfg.Shares | ForEach-Object { $_.Path }) })) {
         if ($k -and "$Path".StartsWith("$k".TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) { return $true }
     }
     $false
@@ -727,6 +729,26 @@ function Remove-LaunchTarget($CmdLine) {
         if ($m.Value -notmatch '^[A-Za-z]:\\(Windows|Program Files)' -and $m.Value -notmatch 'CyberPatriot|Bluefire') { Move-ToQuarantine $m.Value }
     }
 }
+# WMI filter -> consumer bindings in root\subscription run a command on an event, with no file, task or Run key.
+# Windows itself only ships the "SCM Event Log" pair (and BVT on old builds); everything else is removed:
+# the binding first, then the filter and consumer it joined.
+$WmiDefault = '^(SCM Event Log (Filter|Consumer)|BVTFilter|BVTConsumer)$'
+function Remove-WmiPersistence {
+    $ns = 'root\subscription'
+    $name = { param($ref) if ("$ref" -match 'Name\s*=\s*"([^"]+)"') { $matches[1] } else { "$($ref.Name)" } }
+    $bind = @(Get-CimInstance -Namespace $ns -ClassName __FilterToConsumerBinding -ErrorAction SilentlyContinue |
+        Where-Object { (& $name $_.Filter) -notmatch $WmiDefault -or (& $name $_.Consumer) -notmatch $WmiDefault })
+    $filters = @(Get-CimInstance -Namespace $ns -ClassName __EventFilter -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch $WmiDefault })
+    $consumers = @(Get-CimInstance -Namespace $ns -ClassName __EventConsumer -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch $WmiDefault })
+    $items = @($bind | ForEach-Object { [pscustomobject]@{ Kind = 'binding'; Name = "$(& $name $_.Filter) -> $(& $name $_.Consumer)"; Obj = $_ } }) +
+             @($filters | ForEach-Object { [pscustomobject]@{ Kind = 'filter'; Name = "$($_.Name)  [$($_.Query)]"; Obj = $_ } }) +
+             @($consumers | ForEach-Object { [pscustomobject]@{ Kind = $_.CimClass.CimClassName; Name = "$($_.Name)  [$($_.CommandLineTemplate)$($_.ScriptText)]"; Obj = $_ } })
+    $items = @($items | Where-Object { $_.Name -notmatch 'CyberPatriot|Bluefire' })
+    if (-not $items) { Say '  [=] Only the Windows default WMI subscriptions' DarkGreen; return }
+    Select-Items $items { "$($_.Kind): $($_.Name)" } { CanDestroy } | ForEach-Object {
+        try { Remove-CimInstance -InputObject $_.Obj -ErrorAction Stop; Ok "Removed WMI $($_.Kind) $($_.Name)" } catch { Warn "WMI $($_.Kind) $($_.Name): $($_.Exception.Message)" }
+    }
+}
 function Invoke-Review {
     Head 'Non-default SMB shares'
     Select-Items (Get-SmbShare | Where-Object { $_.Name -notmatch $KeepShares }) { "$($_.Name) -> $($_.Path)" } { $true } |
@@ -782,6 +804,9 @@ function Invoke-Review {
         # Real attack = a shell copied over the accessibility tool. (Magnify/Narrator are ScreenMagnifier/SR internally - fine.)
         if ($f -and $f.VersionInfo.OriginalFilename -match '^(cmd|powershell|pwsh|explorer|taskmgr|conhost|mmc)\.exe') { Warn "$exe.exe is really $($f.VersionInfo.OriginalFilename) (accessibility backdoor) - restore with: sfc /scannow" }
     }
+
+    Head 'WMI event subscriptions (fileless persistence)'
+    Remove-WmiPersistence
 
     Head 'hosts file'
     $hosts = "$env:windir\System32\drivers\etc\hosts"
@@ -1371,6 +1396,7 @@ function Remove-DefenderPolicyExclusions {
 # ==============================================================================
 $TextExt = 'txt', 'csv', 'tsv', 'log', 'ini', 'cfg', 'conf', 'xml', 'json', 'yml', 'yaml', 'md', 'rtf', 'bak', 'old', 'sql'
 $SensitivePattern = '(?i)\b(pass(word|wd)?s?|pwd|ssn|social security|credit ?card|card ?number|cvv)\b'
+$SensitiveName = '(?i)pass(word|wd)?|cred(ential)?s?|secret|\bkeys?\b|logins?\b|\bssn\b'
 function Find-SensitiveFiles([string[]]$Roots, [string[]]$AutoRoots) {
     $Roots = @($Roots | Where-Object { $_ -and (Test-Path -LiteralPath $_) })
     if (-not $Roots) { return }
@@ -1380,11 +1406,14 @@ function Find-SensitiveFiles([string[]]$Roots, [string[]]$AutoRoots) {
         ForEach-Object {
             $m = Select-String -LiteralPath $_.FullName -Pattern $SensitivePattern -List -ErrorAction SilentlyContinue | Select-Object -First 1
             if ($m) { [pscustomobject]@{ File = $_; Line = "$($m.Line)".Trim() } }
+            # The name alone can give it away (dwg-viewer-update-keys.txt held a password list without the word "password").
+            elseif ($_.BaseName -match $SensitiveName) { [pscustomobject]@{ File = $_; Line = "(file name) $((Get-Content -LiteralPath $_.FullName -TotalCount 1 -ErrorAction SilentlyContinue))" } }
         }
     foreach ($h in $hits) { Warn "Possible passwords / personal data: $($h.File.FullName)   line: $($h.Line.Substring(0, [Math]::Min(80, $h.Line.Length)))" }
     Select-Items $hits { "$($_.File.FullName)   -> $($_.Line.Substring(0, [Math]::Min(60, $_.Line.Length)))" } {
         $path = $_.File.FullName
-        (CanDestroy) -and $Cfg.QuarantineSensitiveInShares -and [bool]($AutoRoots | Where-Object { $_ -and $path.StartsWith($_.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase) })
+        (CanDestroy) -and $Cfg.QuarantineSensitiveInShares -and -not (Test-KeptPath $path -SharesToo:$false) -and
+            [bool]($AutoRoots | Where-Object { $_ -and $path.StartsWith($_.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase) })
     } | ForEach-Object { Move-ToQuarantine $_.File.FullName }
 }
 
