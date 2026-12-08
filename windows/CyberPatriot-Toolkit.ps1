@@ -1017,6 +1017,67 @@ function Invoke-Forensics {
 }
 
 # ==============================================================================
+# 15b. Answer the Forensics Questions on the Desktop
+#      Config ForensicsAnswers = @{ 1 = 'answer'; 2 = 'answer' } wins; questions without one are solved here when
+#      they are pure mechanics (hash of a named file, decode a named file). Written BEFORE anything is fixed:
+#      scoring engines take points off when a fix lands before the matching forensics answer.
+# ==============================================================================
+function Resolve-QuestionPath($t) {
+    # C:\path\file.ext, or ~user/path/file.ext (= C:\Users\user\path\file.ext)
+    if ($t -match '~(\w[\w.\-]*)[/\\]([^\s"?]+)') { return (Join-Path "$env:SystemDrive\Users\$($matches[1])" ($matches[2].TrimEnd('.', ',') -replace '/', '\')) }
+    if ($t -match '([A-Za-z]:\\[^"?\r\n]+?\.\w{1,5})\b') { return $matches[1] }
+}
+function Get-AutoAnswer($Question) {
+    $path = Resolve-QuestionPath $Question
+    if (-not $path -or -not (Test-Path -LiteralPath $path -PathType Leaf)) { return }
+    if ($Question -match '(?i)\b(sha-?256|sha-?1|md5)\b') {
+        $alg = ($matches[1] -replace '-', '').ToUpper()
+        return (Get-FileHash -LiteralPath $path -Algorithm $alg).Hash.ToLower()
+    }
+    if ($Question -match '(?i)\b(decode|encoded|base64|hex)\b') {
+        $s = (Get-Content -LiteralPath $path -Raw).Trim()
+        $printable = { param($x) $x -and $x -match '^[\x20-\x7E\r\n\t]+$' }
+        $t = try { [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($s)) } catch { $null }
+        if (& $printable $t) { return $t.Trim() }
+        if ($s -match '^(?:0x)?([0-9a-fA-F]{2}[\s:]?)+$') {
+            $t = -join (($s -replace '0x|[\s:]', '') -split '(..)' | Where-Object { $_ } | ForEach-Object { [char][Convert]::ToByte($_, 16) })
+            if (& $printable $t) { return $t.Trim() }
+        }
+        if ($s -match '^[01]{8}(\s+[01]{8})*$') { return (-join ($s -split '\s+' | ForEach-Object { [char][Convert]::ToByte($_, 2) })).Trim() }
+    }
+}
+function Set-ForensicsAnswers($Dir = [Environment]::GetFolderPath('Desktop')) {
+    $given = if ($Cfg.ForensicsAnswers) { $Cfg.ForensicsAnswers } else { @{} }
+    $files = @(Get-ChildItem -LiteralPath $Dir -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^Forensics?\s*Question\s*(\d+)' } | Sort-Object Name)
+    if (-not $files) { Info "No Forensics Question files on $Dir"; return }
+    foreach ($f in $files) {
+        $num = [int]([regex]::Match($f.Name, '(\d+)').Value)
+        $bytes = [IO.File]::ReadAllBytes($f.FullName)
+        $enc = if ($bytes.Length -ge 2 -and $bytes[0] -eq 0xFF -and $bytes[1] -eq 0xFE) { [Text.Encoding]::Unicode }
+               elseif ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) { New-Object Text.UTF8Encoding $true }
+               else { New-Object Text.UTF8Encoding $false }
+        $text = $enc.GetString($bytes); if ($text.Length -and $text[0] -eq [char]0xFEFF) { $text = $text.Substring(1) }
+        $m = [regex]::Match($text, '(?im)^([ \t]*ANSWER:)[ \t]*([^\r\n]*?)[ \t]*(?=\r?$)')
+        if (-not $m.Success) { Warn "$($f.Name): no 'ANSWER:' line - answer it by hand"; continue }
+        $current = $m.Groups[2].Value; $placeholder = $current -eq '' -or $current -match '^<.*>$'
+        $answer = $null; $from = ''
+        foreach ($k in $given.Keys) { if ([int]"$k" -eq $num) { $answer = "$($given[$k])"; $from = 'config' } }
+        if (-not $answer -and $placeholder) {
+            $question = ($text -split "`r?`n" | Where-Object { $_ -notmatch '^\s*ANSWER:' }) -join "`n"
+            $answer = Get-AutoAnswer $question; $from = 'worked out automatically'
+        }
+        if (-not $answer) {
+            if ($placeholder) { Warn "$($f.Name): not answered - send the forensics report and put the answer in ForensicsAnswers" } else { Say "  [=] $($f.Name): keeping the answer typed in the file ($current)" DarkGreen }
+            continue
+        }
+        if ($current -eq $answer) { Say "  [=] $($f.Name): already answered ($answer)" DarkGreen; continue }
+        $new = $text.Substring(0, $m.Index) + "$($m.Groups[1].Value) $answer" + $text.Substring($m.Index + $m.Length)
+        [IO.File]::WriteAllBytes($f.FullName, $enc.GetPreamble() + $enc.GetBytes($new))
+        Ok "$($f.Name): ANSWER: $answer  ($from)"
+    }
+}
+
+# ==============================================================================
 # 12. Windows automatically CHECKS for updates - never downloads or installs on its own
 #     Only writes the "Configure Automatic Updates" policy. No scan, no service changes, no installs.
 # ==============================================================================
@@ -1252,7 +1313,7 @@ function Use-CpConfig($Path) {
         ForensicsDone = $false; ResetPasswords = $true; NewPassword = ''
         RemoveSoftware = @(); RemoveFiles = @(); ScanRoots = @(); KeepPaths = @()
         WindowsUpdateMode = 4; InstallWindowsUpdates = $false; DisableOneDrive = $true
-        QuarantineSensitiveInShares = $true; KeepPasswords = @(); ChangeAtLogon = @()
+        QuarantineSensitiveInShares = $true; KeepPasswords = @(); ChangeAtLogon = @(); ForensicsAnswers = @{}
     }
     foreach ($k in @($c.Keys)) {
         if (-not $d.ContainsKey($k)) { Warn "config: unknown setting '$k' - check the spelling against cp-config.example.psd1" }

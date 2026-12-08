@@ -48,13 +48,16 @@ if ($NoOptions) {
     Say "  Config: $Config" DarkGray
     Say '   1) Audit - shows what would change, changes nothing'
     Say '   2) Forensics report - evidence for every Forensics Question (opens Notepad)'
-    Say '   3) Full run - forensics NOT answered yet (removes no users, files, programs or backdoors)'
-    Say '   4) Full run - forensics answered and saved'
-    switch (Read-Host '  Choose') {
+    Say '   3) Answer the Forensics Questions only (config ForensicsAnswers + hash/decode questions it can solve)'
+    Say '   4) EVERYTHING: answer the Forensics Questions, then full run'
+    Say '   5) Full run without removing anything forensics might need (users, files, programs, backdoors)'
+    $choice = Read-Host '  Choose'
+    switch ($choice) {
         '1' { $Audit = $true }
         '2' { & (Join-Path $PSScriptRoot 'Forensics-Report.ps1'); Read-Host "`n  Press Enter to close" | Out-Null; exit }
         '3' { }
         '4' { $ForensicsDone = $true }
+        '5' { }
         default { exit }
     }
 }
@@ -66,6 +69,7 @@ if (-not (Test-Path $Config)) {
 }
 try { Use-CpConfig (Resolve-Path $Config).Path } catch { Warn "The config could not be read: $($_.Exception.Message)"; Read-Host "`n  Press Enter to close" | Out-Null; exit 1 }
 if ($ForensicsDone) { $Cfg.ForensicsDone = $true }
+if ($choice -eq '3') { Head 'Forensics answers'; Set-ForensicsAnswers; Read-Host "`n  Press Enter to close" | Out-Null; exit }
 if (-not (Test-CpConfig)) {
     Warn 'The config failed its checks (see above). Nothing was changed.'
     Read-Host "`n  Press Enter to close" | Out-Null; exit 1
@@ -135,6 +139,7 @@ if (-not $Cfg.ForensicsDone) {
     Say '  Answer the forensics questions, set ForensicsDone = $true in the config, and run again.' Yellow
 }
 
+Step 'Forensics answers (before anything is fixed)' { Set-ForensicsAnswers }
 Step 'VMware copy and paste' { Start-VmwareUserAgent }
 if ($Cfg.UpdateApps.Count) { Step 'README app updates (new window)' { Start-NamedAppUpdates $Cfg.UpdateApps } }
 Step 'Windows features (new window)' { Start-FeatureRemoval }

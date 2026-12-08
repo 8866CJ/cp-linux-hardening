@@ -46,6 +46,9 @@
     # Leave $false until every Forensics Question is answered and saved. While $false, the automatic run does not
     # delete users, files or programs, and does not kill or quarantine backdoors.
     ForensicsDone = $false
+    # Answers written into "Forensics Question N.txt" on the Desktop before anything is fixed. Questions left out here
+    # are solved automatically when they only need a file hash or a decode; the rest are reported.
+    ForensicsAnswers = @{}   # e.g. @{ 1 = 'Drawings$'; 2 = 'PlotterQueueHelper' }
 
     # ---- Decisions after reading the -Audit output or the error report ----
     RemoveSoftware = @()     # part of a program's name: uninstall it even though the built-in lists do not know it

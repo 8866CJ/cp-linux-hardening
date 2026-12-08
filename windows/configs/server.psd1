@@ -35,8 +35,15 @@
     # "Everything under C:\Projects is business data, including any audio and video files, and must not be deleted."
     KeepPaths = @('C:\Projects')
 
-    # Leave $false until all 4 Forensics Questions are answered and saved.
+    # Leave $false until all 4 Forensics Questions are answered and saved (menu option 4 does both).
     ForensicsDone = $false
+
+    # Written into the question files on the Desktop before anything is fixed. Q4 (SHA-256 of a file) is worked out on the VM.
+    ForensicsAnswers = @{
+        1 = 'Drawings$'
+        2 = 'PlotterQueueHelper'
+        3 = 'the plotter share has no password'
+    }
 
     RemoveSoftware = @()
     # Attacker scripts found by Forensics-Report: launched by the PlotterQueueHelper task and the DWGTrueViewHelper
