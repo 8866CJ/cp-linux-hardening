@@ -39,7 +39,9 @@
     ForensicsDone = $false
 
     RemoveSoftware = @()
-    RemoveFiles = @()
+    # Attacker scripts found by Forensics-Report: launched by the PlotterQueueHelper task and the DWGTrueViewHelper
+    # Run key (the run removes those launchers itself). Moved to C:\cp-quarantine, not deleted.
+    RemoveFiles = @('C:\ProgramData\PlotterQueueHelper.cmd', 'C:\ProgramData\DWGTrueViewHelper.cmd')
 
     # $false: "Authorized administrators must be able to keep working" - a reset would change celestine's and
     # magnus's passwords and break their Remote Desktop logins. Set the users' passwords by hand instead.

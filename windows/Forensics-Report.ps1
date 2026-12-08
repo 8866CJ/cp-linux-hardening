@@ -16,12 +16,25 @@ $skip = '\\Windows\\(WinSxS|servicing|assembly|Installer)\\|\\AppData\\Local\\(M
 $lines = New-Object Collections.Generic.List[string]
 function W($t = '') { $lines.Add("$t") }
 
-# Every file on the searched drives, read once (name lookups and hash lookups reuse it).
+function Say($m) { Write-Host "  $m" -ForegroundColor Cyan }
+
+# Full paths of every file on the searched drives except C:\Windows, read once. "dir /s /b" is many times
+# faster than Get-ChildItem -Recurse, which took 10+ minutes on a VM with no output.
 $script:AllFiles = $null
 function Get-AllFiles {
     if ($null -eq $script:AllFiles) {
-        Write-Host '  Indexing files (a minute or two)...' -ForegroundColor Cyan
-        $script:AllFiles = @(Get-ChildItem $SearchRoots -Recurse -File -Force | Where-Object { $_.FullName -notmatch $skip })
+        $list = New-Object Collections.Generic.List[string]
+        foreach ($r in $SearchRoots) {
+            foreach ($d in @(Get-ChildItem -LiteralPath $r -Force)) {
+                if (-not $d.PSIsContainer) { $list.Add($d.FullName); continue }
+                if ($d.Name -match '^(Windows|System Volume Information)$') { continue }
+                Say "indexing $($d.FullName) ..."
+                $found = @(cmd /c dir /s /b /a-d $d.FullName 2>$null)
+                if ($found) { $list.AddRange([string[]]@($found -notmatch $skip)) }
+            }
+        }
+        Say "indexed $($list.Count) files"
+        $script:AllFiles = $list.ToArray()
     }
     $script:AllFiles
 }
@@ -30,12 +43,20 @@ function Show-File($f, [switch]$Hashes) {
     W "    FILE  $($f.FullName)"
     W "          size $($f.Length) bytes | created $($f.CreationTime) | modified $($f.LastWriteTime) | owner $(Get-Owner $f.FullName)"
     if ($Hashes) { foreach ($a in 'MD5', 'SHA1', 'SHA256') { W ("          {0,-6} {1}" -f $a, (Get-FileHash -LiteralPath $f.FullName -Algorithm $a).Hash) } }
+    # Small text files: show the contents and decode anything encoded in them (questions like "decode the message in notes.txt").
+    if ($f.Length -lt 20KB -and $f.Extension -match '^\.(txt|log|csv|ini|cfg|conf|xml|json|md|cmd|bat|ps1|vbs|html?)$') {
+        $body = Get-Content -LiteralPath $f.FullName -Raw
+        W '          contents:'; $body -split "`r?`n" | Select-Object -First 25 | ForEach-Object { W "            $_" }
+        foreach ($m in [regex]::Matches("$body", '[A-Za-z0-9+/]{8,}={0,2}|\b[0-9a-fA-F]{16,}\b|\b[01]{8}(?: [01]{8}){3,}')) { Show-Decoded $m.Value }
+        $rot = -join ("$body".ToCharArray() | ForEach-Object { $n = [int]$_; if ($n -ge 65 -and $n -le 90) { [char](($n - 52) % 26 + 65) } elseif ($n -ge 97 -and $n -le 122) { [char](($n - 84) % 26 + 97) } else { $_ } })
+        W "          rot13 of contents: $(($rot -replace '\s+', ' ').Trim())"
+    }
     $streams = @(Get-Item -LiteralPath $f.FullName -Stream * | Where-Object { $_.Stream -notin ':$DATA', 'Zone.Identifier' })
     foreach ($s in $streams) { W "          hidden stream '$($s.Stream)': $((Get-Content -LiteralPath $f.FullName -Stream $s.Stream -Raw) -replace '\s+', ' ')" }
 }
 function Show-Decoded($s) {
     try { $t = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($s)); if ($t -match '^[\x20-\x7E\r\n\t]+$') { W "    base64 '$s' -> $t" } } catch { }
-    if ($s -match '^([0-9a-fA-F]{2}){4,}$' -and $s.Length -notin 32, 40, 64, 128) { W "    hex '$s' -> $(-join ($s -split '(..)' | Where-Object { $_ } | ForEach-Object { [char][Convert]::ToByte($_, 16) }))" }
+    if ($s -match '^([0-9a-fA-F]{2}){8,}$' -and $s.Length -notin 32, 40, 64, 128) { W "    hex '$s' -> $(-join ($s -split '(..)' | Where-Object { $_ } | ForEach-Object { [char][Convert]::ToByte($_, 16) }))" }
     if ($s -match '^[01]{8}( [01]{8})+$') { W "    binary -> $(-join ($s -split ' ' | ForEach-Object { [char][Convert]::ToByte($_, 2) }))" }
 }
 
@@ -44,6 +65,7 @@ if (-not $questions) { Write-Host "No 'Forensics Question' files in $QuestionDir
 $users = @(Get-LocalUser | ForEach-Object { $_.Name })
 
 foreach ($q in $questions) {
+    Say "--- $($q.Name)"
     $text = Get-Content -LiteralPath $q.FullName -Raw
     W ('=' * 100); W $q.Name; W ('=' * 100)
     # The question itself (comment lines kept - they often hold the example answer format).
@@ -57,7 +79,10 @@ foreach ($q in $questions) {
         ForEach-Object { ($_.Groups[1..3] | Where-Object Success | Select-Object -First 1).Value.Trim() } | Where-Object { $_ } | Sort-Object -Unique)
     foreach ($n in $names) {
         if ($n -match '^[A-Za-z]:\\' -and (Test-Path -LiteralPath $n)) { $hits = @(Get-Item -LiteralPath $n -Force) }
-        elseif ($n -match '\.\w{2,5}$') { $hits = @(Get-AllFiles | Where-Object { $_.Name -eq $n -or $_.Name -like "*$n*" } | Select-Object -First 10) }
+        elseif ($n -match '\.\w{2,5}$') {
+            Say "looking for files named like '$n'"
+            $hits = @(@((Get-AllFiles) -match ('\\[^\\]*' + [regex]::Escape($n) + '[^\\]*$')) | Select-Object -First 10 | ForEach-Object { Get-Item -LiteralPath $_ -Force })
+        }
         else { $hits = @() }
         foreach ($h in $hits) { if ($h -is [IO.FileInfo]) { Show-File $h -Hashes:$wantHash } else { W "    FOLDER $($h.FullName)  owner $(Get-Owner $h.FullName)" } }
         if ($n -match '\.\w{2,5}$' -and -not $hits) { W "    (no file named like '$n' found)" }
@@ -67,8 +92,17 @@ foreach ($q in $questions) {
     foreach ($m in [regex]::Matches($body, '\b([0-9a-fA-F]{32}|[0-9a-fA-F]{40}|[0-9a-fA-F]{64})\b')) {
         $h = $m.Value; $alg = @{ 32 = 'MD5'; 40 = 'SHA1'; 64 = 'SHA256' }[$h.Length]
         W "    Looking for a file with $alg $h ..."
-        $match = Get-AllFiles | Where-Object { $_.Length -lt 200MB -and $_.FullName -notmatch '^[A-Za-z]:\\Windows\\' } | Where-Object { (Get-FileHash -LiteralPath $_.FullName -Algorithm $alg).Hash -eq $h } | Select-Object -First 3
-        if ($match) { $match | ForEach-Object { Show-File $_ } } else { W '    (no file with that hash)' }
+        # Likeliest places first: user folders, then everything else outside Program Files, then Program Files.
+        $paths = @(Get-AllFiles)
+        $paths = @($paths -match '\\Users\\') + @($paths -notmatch '\\Users\\|\\Program Files') + @($paths -match '\\Program Files')
+        $match = $null; $i = 0
+        foreach ($p in $paths) {
+            if (++$i % 2000 -eq 0) { Say "hashed $i of $($paths.Count) files..." }
+            $f = Get-Item -LiteralPath $p -Force
+            if ($f.Length -gt 200MB) { continue }
+            if ((Get-FileHash -LiteralPath $p -Algorithm $alg).Hash -eq $h) { $match = $f; break }
+        }
+        if ($match) { Show-File $match } else { W '    (no file with that hash outside C:\Windows)' }
     }
 
     # Encoded strings: long base64 / hex / binary runs
@@ -88,6 +122,7 @@ foreach ($q in $questions) {
 }
 
 # ---- Short system summary: what most questions end up asking about ----
+Say '--- system summary'
 W ('=' * 100); W 'SYSTEM SUMMARY'; W ('=' * 100)
 W 'Local users (name, enabled, last logon, password last set, description):'
 Get-LocalUser | ForEach-Object { W ("  {0,-16} {1,-6} {2,-22} {3,-22} {4}" -f $_.Name, $_.Enabled, $_.LastLogon, $_.PasswordLastSet, $_.Description) }
@@ -107,8 +142,9 @@ foreach ($k in 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run', 'HKCU:\SOF
 W 'Listening TCP ports:'
 Get-NetTCPConnection -State Listen | Sort-Object LocalPort -Unique | ForEach-Object { $p = Get-Process -Id $_.OwningProcess; W ("  {0,-6} {1,-20} {2}" -f $_.LocalPort, $p.ProcessName, $p.Path) }
 W 'Files changed in the last 14 days (outside Windows, Program Files, AppData):'
-Get-AllFiles | Where-Object { $_.LastWriteTime -gt (Get-Date).AddDays(-14) -and $_.FullName -notmatch '\\(Windows|Program Files[^\\]*|ProgramData)\\|\\AppData\\|Forensics-Report|cp-log-|cp-linux-hardening' } |
-    Sort-Object LastWriteTime -Descending | Select-Object -First 40 | ForEach-Object { W ("  {0:yyyy-MM-dd HH:mm}  {1}" -f $_.LastWriteTime, $_.FullName) }
+Say 'checking recently changed files'
+@(Get-AllFiles) -notmatch '\\(Program Files[^\\]*|ProgramData|Recovery)\\|\\AppData\\|\\Users\\(All Users|Default)\\|Forensics-Report|cp-log-|cp-linux-hardening' | ForEach-Object { Get-Item -LiteralPath $_ -Force } |
+    Where-Object { $_.LastWriteTime -gt (Get-Date).AddDays(-14) } | Sort-Object LastWriteTime -Descending | Select-Object -First 40 | ForEach-Object { W ("  {0:yyyy-MM-dd HH:mm}  {1}" -f $_.LastWriteTime, $_.FullName) }
 
 $lines | Set-Content -LiteralPath $out -Encoding UTF8
 Write-Host "  Report: $out" -ForegroundColor Green
