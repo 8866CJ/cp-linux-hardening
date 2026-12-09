@@ -91,7 +91,7 @@ $Cfg.RequiredApps = @(); $Cfg.RemoveSoftware = @()
 "verdicts: KEEP / REMOVE / UNKNOWN as expected"
 
 # Games: names that must match, business software that must not.
-foreach ($g in 'Solitaire Collection', 'FreeCell', 'SteamLibrary', 'Minecraft', 'Games', 'GOG Galaxy', 'Epic Games', 'itch', 'Roblox Player', 'Supertux') { if ($g -notmatch $GamePattern) { throw "game not matched: $g" } }
+foreach ($g in 'Solitaire Collection', 'FreeCell', 'SteamLibrary', 'Minecraft', 'Games', 'GOG Galaxy', 'Epic Games', 'itch', 'Roblox Player', 'Supertux', 'Pinball', 'SpaceCadet', 'Solitaire Deluxe', 'Mahjong Titans', 'Minesweeper Classic', 'Chess Titans') { if ($g -notmatch $GamePattern) { throw "game not matched: $g" } }
 foreach ($g in 'Microsoft Office', 'QuickBooks', 'Adobe Reader', 'OriginLab', 'Zoom', 'Notepad++', 'LibreOffice', '7-Zip', 'Sage 50', 'Python311', 'Steamship Billing') { if ($g -match $GamePattern) { throw "business software matched as a game: $g" } }
 $gt = Join-Path $env:SystemDrive\ 'cp-preview-test2'; Remove-Item $gt -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory "$gt\Shared", "$gt\Games\Chess" | Out-Null; Set-Content "$gt\Shared\readme.txt" 'x'; Set-Content "$gt\Games\Chess\chess.exe" 'x'

@@ -612,7 +612,16 @@ function Test-SuspectService($s) {   # $s: a Win32_Service object
     $exe = Get-ServiceExe $p
     if (-not $exe) { return $false }
     if ($exe -notmatch $LaunchTrusted) { return (Get-FileTrust $exe) -ne 'Microsoft' }   # outside Windows/Program Files: only Microsoft-signed (Defender in ProgramData) passes
-    (Test-Path -LiteralPath $exe) -and (Get-FileTrust $exe) -eq 'Unsigned' -and "$((Get-Item -LiteralPath $exe).VersionInfo.CompanyName)" -notmatch 'Microsoft'
+    $false   # inside Windows/Program Files: never removed automatically (a vendor's unsigned service may be what the README needs) - see Show-UnsignedServices
+}
+# Unsigned, non-Microsoft service programs inside Windows/Program Files: reported for a person to decide, never removed.
+function Show-UnsignedServices {
+    Get-CimInstance Win32_Service -ErrorAction SilentlyContinue | Where-Object {
+        $p = "$($_.PathName)"; $exe = Get-ServiceExe $p
+        $p -and "$($_.ServiceType)" -notmatch 'Driver' -and "$($_.Name) $($_.DisplayName) $p" -notmatch $ServiceKeep -and
+            $exe -and $exe -match $LaunchTrusted -and (Test-Path -LiteralPath $exe) -and (Get-FileTrust $exe) -eq 'Unsigned' -and
+            "$((Get-Item -LiteralPath $exe).VersionInfo.CompanyName)" -notmatch 'Microsoft' -and -not (Test-Required $_.DisplayName)
+    } | ForEach-Object { Warn "Unsigned service (kept, check it against the README): $($_.Name) ($($_.DisplayName)) $($_.State)/$($_.StartMode) -> $($_.PathName)" }
 }
 function Get-SuspectServices { Get-CimInstance Win32_Service -ErrorAction SilentlyContinue | Where-Object { Test-SuspectService $_ } }
 function Remove-SuspectServices {
@@ -663,6 +672,7 @@ function Set-Services {
         Format-Table Name, State, StartMode, PathName -AutoSize | Out-String -Width 220 | Write-Host
     Head 'Backdoor services (binary or script outside Windows / Program Files, or unsigned non-Microsoft)'
     Remove-SuspectServices
+    Show-UnsignedServices
 }
 
 # ==============================================================================
@@ -1509,7 +1519,7 @@ function Set-ReadmeGroups {
 # ==============================================================================
 $CodeExt = '.exe', '.com', '.bat', '.cmd', '.ps1', '.vbs', '.js', '.wsf', '.jar', '.msi', '.lnk'
 # Folder or exe names of games. Word boundaries keep it off business software (no bare "origin", "hearts" or "snake").
-$GamePattern = 'minesweeper|solitaire|freecell|pinball|mahjong|\bchess|\bcheckers\b|backgammon|sudoku|tetris|pac-?man|\bdoom\b|\bquake\b|freeciv|\bgames?\b|' +
+$GamePattern = 'minesweeper|solitaire|freecell|pinball|space ?cadet|mahjong|\bchess|\bcheckers\b|backgammon|sudoku|tetris|pac-?man|\bdoom\b|\bquake\b|freeciv|\bgames?\b|' +
     '\bsteam(apps|library)?\b|epic ?games|\bitch(\.io)?\b|gog ?galaxy|battle\.net|riot ?games|valorant|league of legends|fortnite|minecraft|roblox|' +
     'among ?us|terraria|stardew|counter-?strike|\bcs ?go\b|\bgta\b|candy ?crush|angry birds|plants vs|bejeweled|zuma|supertux|wesnoth|openttd|nethack|' +
     '\bpong\b|asteroids|space invaders|\b2048\b|\bfruit ninja|\bcivilization\b|clash of clans|\bhearts\b|\bflappy'

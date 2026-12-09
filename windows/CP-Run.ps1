@@ -115,6 +115,7 @@ if ($Audit) {
     Head 'Services that would be stopped'
     foreach ($n in $BadServices.Keys) { $s = Get-Service $n -ErrorAction SilentlyContinue; if ($s -and -not ($s.Status -eq 'Stopped' -and $s.StartType -eq 'Disabled')) { Warn "Would be disabled: $n ($($BadServices[$n])) - now $($s.Status)/$($s.StartType)" } }
     Get-SuspectServices | ForEach-Object { Warn "Would be removed: service $($_.Name) ($($_.DisplayName)) -> $($_.PathName)" }
+    Show-UnsignedServices
     Head 'Shares'
     Get-SmbShare | Where-Object { $_.Name -notmatch $KeepShares } | ForEach-Object { Warn "Would be removed: share $($_.Name) -> $($_.Path)" }
     # Same decisions as the run (shared functions in the toolkit). Forensics evidence often lives here: answer first.
