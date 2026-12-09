@@ -166,6 +166,17 @@ W 'WMI event subscriptions (root\subscription; "SCM Event Log" is a Windows defa
 Get-CimInstance -Namespace root/subscription -ClassName __EventFilter | ForEach-Object { W "  filter   $($_.Name)   [$($_.Query)]" }
 Get-CimInstance -Namespace root/subscription -ClassName __EventConsumer | ForEach-Object { W "  consumer $($_.Name)   [$($_.CommandLineTemplate)$($_.ScriptText)]" }
 Get-CimInstance -Namespace root/subscription -ClassName __FilterToConsumerBinding | ForEach-Object { W "  binding  $($_.Filter) -> $($_.Consumer)" }
+W 'IFEO debuggers and accessibility-tool hijacks (any entry here is a backdoor; sethc/utilman/osk/Magnify/narrator are the usual targets):'
+foreach ($k in 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows NT\CurrentVersion\Image File Execution Options') {
+    Get-ChildItem $k -ErrorAction SilentlyContinue | ForEach-Object { $d = (Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue).Debugger; if ($d) { W "  $($_.PSChildName) -> Debugger = $d" } }
+}
+foreach ($t in 'sethc', 'utilman', 'osk', 'Magnify', 'Narrator', 'DisplaySwitch', 'AtBroker') {
+    $f = Get-Item "$env:windir\System32\$t.exe" -ErrorAction SilentlyContinue
+    # Windows' own originals differ (utilman2, ScreenMagnifier, SR): flag a shell posing as the tool, or a non-Microsoft file.
+    if ($f -and ("$($f.VersionInfo.OriginalFilename)" -match '^(cmd|powershell|pwsh|explorer|taskmgr|conhost|nc|ncat|netcat)\b' -or "$($f.VersionInfo.CompanyName)" -notmatch 'Microsoft')) {
+        W "  $($f.FullName) is really '$($f.VersionInfo.OriginalFilename)' ($($f.VersionInfo.FileDescription), $($f.VersionInfo.CompanyName))"
+    }
+}
 W 'Services not from Windows (unknown names can be backdoors):'
 Get-CimInstance Win32_Service | Where-Object { $_.PathName -and $_.PathName -notmatch '\\Windows\\(system32|SysWOW64|Microsoft\.NET|servicing)\\|Windows Defender|VMware' } |
     ForEach-Object { W "  $($_.Name) [$($_.State)/$($_.StartMode)] $($_.PathName)" }

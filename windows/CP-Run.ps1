@@ -199,6 +199,7 @@ if ($global:DefenderScanPending) { Step 'Defender update + scan (new window, aft
 Step 'Network adapters' { Set-NetworkAdapters $KeepBindings }
 if ($IisCritical) { Step 'IIS (critical): directory browsing off + hardening' { Set-IIS } }
 if ('ftpsvc' -in $GoodServices) { Step 'FTP (critical): named accounts only' { Set-FtpSecurity } }
+if ('DNS' -in $GoodServices) { Step 'DNS (critical): no zone transfers' { Set-DnsHardening } }
 foreach ($sh in $Cfg.Shares) { Step "README share $($sh.Name)" { Set-ReadmeShare $sh } }
 if ('LanmanServer' -in $GoodServices -or 'Spooler' -in $GoodServices) { Step 'File and printer sharing (critical)' { Enable-FileAndPrinterSharing -Printers:('Spooler' -in $GoodServices) } }
 foreach ($kp in @($Cfg.KeepPaths) + $sharePaths) { Step "Planted permissions under $kp" { if (CanDestroy "fix permissions under $kp") { Repair-FolderAcl $kp } } }

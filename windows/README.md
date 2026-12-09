@@ -4,7 +4,7 @@ For Windows 10/11 and Windows Server 2016+. Native PowerShell 5.1, nothing to in
 
 These are a teammate's scripts (`CyberPatriot-Toolkit.ps1` and two per-round scripts), reworked so they are driven by a README config the same way the Linux scripts are, with fixes for everything the Round 2 Windows 11 and Server 2022 runs missed.
 
-**Test status:** blind end-to-end rounds on Bluefire practice images, 2026-12-08: Windows 11 Pro `windows11-tax-hard` 209/209 and Windows Server 2022 `winserver2022-files-hard` 218/218, no penalties caused by the run, all forensics questions answered (the decode and hash questions worked out by the run itself). The main run takes about 4 minutes; every step and section over a few seconds logs its time as a `[t]` line in the run log. `tests\Test-AuditPreview.ps1` checks the audit preview and the forensics answer writer without admin rights.
+**Test status:** blind end-to-end rounds on Bluefire practice images, 2026-12-08: Windows 11 Pro `windows11-tax-hard` 209/209 Windows Server 2022 `winserver2022-files-hard` 218/218 and `winserver2022-web-hard` 212/212 (the IIS/FTP fixes from that round are in), no penalties caused by the run, all forensics questions answered (the decode and hash questions worked out by the run itself). The main run takes about 4 minutes; every step and section over a few seconds logs its time as a `[t]` line in the run log. `tests\Test-AuditPreview.ps1` checks the audit preview and the forensics answer writer without admin rights.
 
 ## Files
 

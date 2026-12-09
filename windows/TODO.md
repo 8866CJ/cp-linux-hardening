@@ -29,7 +29,15 @@ Test each item on a Bluefire practice image once Bluefire can plant it (see Blue
 
 - [x] System32 renamed-tool scan no longer waits for the Windows features window (waits and rechecks only when
       something is flagged). Main run 6:10 -> 4:02.
-- [ ] Cut the slow sections the `[t]` lines point at. Server 2022 run: backdoor review 92 s, firewall/Defender/auditing
-      59 s, users 30 s. Read-only queries measured under 10 s in total, so the time is in writes and the listener
-      snapshots (3 x 8 s). Only cut what keeps every check.
-- [ ] Forensics-Report: list IFEO debuggers too (the run removed one on Magnify.exe the report did not show).
+- [x] Services: disable all, stop them together (was one Stop-Service at a time, 41 s).
+- [x] System32 scan waits for the features window only when a flagged file is one that window removes
+      (telnet/tftp/tcpsvcs); a planted dwmhostsvc.exe cost 84 s of waiting.
+- [x] Listener snapshots 3 x 5 s (was 3 x 8 s); network adapter unbinds batched per adapter.
+- [ ] Defender settings section still ~40 s (Set-MpPreference); time it on the next run before touching it.
+
+## Server
+
+- [x] FTP critical: anonymous logon off at site defaults and every FTP site (Bluefire reads site defaults).
+- [x] IIS: appcmd arguments PowerShell 5.1 mangled (-section: split at the colon, unquoted comma, vdir name).
+- [x] Final check / -Verify read IIS directory browsing and FTP anonymous logon the way the engine does.
+- [ ] DNS critical: zone transfers off, secure updates on AD zones - untested on a DNS image.

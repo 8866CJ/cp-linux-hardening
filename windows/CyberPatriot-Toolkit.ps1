@@ -665,17 +665,25 @@ function Remove-SuspectServices {
 
 function Set-Services {
     Info 'Keep anything the README says is a critical service!'
+    $stopping = @()
     foreach ($name in $BadServices.Keys) {
         $s = Get-Service $name -ErrorAction SilentlyContinue
         if (-not $s) { continue }
         $label = $BadServices[$name]
         if ($s.Status -eq 'Stopped' -and $s.StartType -eq 'Disabled') { Say "  [=] $label already disabled" DarkGray; continue }
         if (Ask "$label ($name) is $($s.Status)/$($s.StartType) - stop & disable?" $true) {
-            Stop-Service $name -Force -ErrorAction SilentlyContinue
+            # Disable now, stop without waiting (sc.exe stop returns at once): one-by-one Stop-Service took ~40 s.
             sc.exe config $name start= disabled | Out-Null
             if ($LASTEXITCODE -eq 0) { Ok "$label service has been stopped and disabled"; $Desired.Add([pscustomobject]@{ Kind = 'svc'; Name = $name }) } else { Warn "Could not disable $name" }
+            if ($s.Status -ne 'Stopped') { sc.exe stop $name | Out-Null; $stopping += , $name }
         }
     }
+    # Then wait for all of them together (20 s at most); a straggler is forced.
+    $end = (Get-Date).AddSeconds(20)
+    while ($stopping -and (Get-Date) -lt $end) {
+        $stopping = @($stopping | Where-Object { (Get-Service $_ -ErrorAction SilentlyContinue).Status -notin 'Stopped', $null }); if ($stopping) { Start-Sleep -Milliseconds 500 }
+    }
+    foreach ($n in $stopping) { Stop-Service $n -Force -ErrorAction SilentlyContinue; if ((Get-Service $n).Status -ne 'Stopped') { Warn "Service $n is disabled but still $((Get-Service $n).Status)" } }
     Head 'Remote management / polling agents (README: company uses none)'
     Select-Items (Get-CimInstance Win32_Service | Where-Object { "$($_.Name) $($_.DisplayName) $($_.PathName)" -match $RmmPattern }) { "$($_.Name)  ($($_.DisplayName))  $($_.State)" } { $true } |
         ForEach-Object {
@@ -1033,8 +1041,13 @@ function Set-NetworkAdapters([string[]]$Keep) {   # $Keep: component IDs auto mo
         ms_implat = 'Network Adapter Multiplexor Protocol'; ms_lldp = 'LLDP Protocol Driver'; ms_lltdio = 'Link-Layer Topology Discovery Mapper I/O'
         ms_rspndr = 'Link-Layer Topology Discovery Responder'; ms_tcpip6 = 'Internet Protocol Version 6'
     }
+    # One Disable-NetAdapterBinding per adapter, not per component (each call rebinds the adapter: ~3 s apiece).
     Select-Items (Get-NetAdapterBinding | Where-Object { $_.Enabled -and $comp.Contains($_.ComponentID) }) { "{0,-22} {1}" -f $_.Name, $comp[$_.ComponentID] } { $_.ComponentID -notin $Keep } |
-        ForEach-Object { Disable-NetAdapterBinding -Name $_.Name -ComponentID $_.ComponentID; Ok "Unchecked $($comp[$_.ComponentID]) on $($_.Name)" }
+        Group-Object Name | ForEach-Object {
+            $ids = @($_.Group | ForEach-Object { $_.ComponentID })
+            Disable-NetAdapterBinding -Name $_.Name -ComponentID $ids
+            foreach ($id in $ids) { Ok "Unchecked $($comp[$id]) on $($_.Name)" }
+        }
 
     if (Ask "IPv4: untick 'Register this connection's addresses in DNS' and disable NetBIOS over TCP/IP?" $true) {
         Get-NetAdapter | ForEach-Object { Set-DnsClient -InterfaceIndex $_.ifIndex -RegisterThisConnectionsAddress $false -ErrorAction SilentlyContinue }
@@ -1727,7 +1740,8 @@ function Find-RenamedTools {
     # The Windows features window removes Telnet/TFTP while the run goes on; a file caught mid-removal reads as
     # unsigned with no version info (telnet.exe on the first Windows 11 run). Only when something was flagged:
     # let that window finish, then look at the flagged files again.
-    if ($sus -and $Auto -and $ErrorReport) {
+    # Only the features window's own files can be caught mid-removal: a planted dwmhostsvc.exe must not wait (84 s).
+    if (@($sus | Where-Object { $_.File.Name -match '^(telnet|tftp|tcpsvcs|tlntsvr|tlntadmn)\.exe$' }) -and $Auto -and $ErrorReport) {
         $end = (Get-Date).AddMinutes(5)
         while ((Get-Date) -lt $end -and -not (Select-String -LiteralPath $ErrorReport -Pattern '^===== Windows features' -Quiet -ErrorAction SilentlyContinue)) {
             Info 'Something looked odd in System32 - waiting for the Windows features window to finish, then checking again...'; Start-Sleep 10
@@ -1769,7 +1783,7 @@ $KnownPorts = @{
 }
 # One row per listening port + process (several snapshots: a backdoor that restarts on a timer is easy to miss in one).
 # Scripts = script files outside Windows / Program Files that the process runs (powershell.exe -File C:\ProgramData\x.ps1).
-function Get-Listeners($Snapshots = 3, $GapSeconds = 8) {
+function Get-Listeners($Snapshots = 3, $GapSeconds = 5) {
     $seen = @{}
     for ($i = 0; $i -lt $Snapshots; $i++) {
         if ($i) { Info "next snapshot in $GapSeconds s..."; Start-Sleep -Seconds $GapSeconds }
@@ -1937,6 +1951,15 @@ $AppCmd = "$env:windir\System32\inetsrv\appcmd.exe"
 function Invoke-AppCmd($Label) {
     $out = & $AppCmd @args 2>&1
     if ($LASTEXITCODE -eq 0) { Ok $Label } else { Warn "$Label : $out" }
+}
+
+# DNS the README needs: keep it running; no zone transfers to any server; AD zones take secure updates only.
+function Set-DnsHardening {
+    if (-not (Get-Command Get-DnsServerZone -ErrorAction SilentlyContinue)) { Warn 'DNS is critical but the DnsServer module is missing'; return }
+    foreach ($z in Get-DnsServerZone | Where-Object { -not $_.IsAutoCreated -and $_.ZoneType -eq 'Primary' -and $_.ZoneName -ne 'TrustAnchors' }) {
+        if ("$($z.SecureSecondaries)" -ne 'NoTransfer') { Set-DnsServerPrimaryZone -Name $z.ZoneName -SecureSecondaries NoTransfer -ErrorAction SilentlyContinue; Ok "DNS zone $($z.ZoneName): zone transfers off" }
+        if ($z.IsDsIntegrated -and "$($z.DynamicUpdate)" -ne 'Secure') { Set-DnsServerPrimaryZone -Name $z.ZoneName -DynamicUpdate Secure -ErrorAction SilentlyContinue; Ok "DNS zone $($z.ZoneName): secure dynamic updates only" }
+    }
 }
 
 # FTP the README needs: keep it running, but only named accounts may log on (anonymous off, basic on), on every FTP site.
@@ -2167,6 +2190,15 @@ function Invoke-FinalCheck {
     if ("$($Cfg.RemoteDesktop)" -match '^(off|n)' -and (Get-Service TermService -ErrorAction SilentlyContinue).Status -eq 'Running') { Warn 'Remote Desktop service still running but the README does not need it   fix: Stop-Service TermService -Force; Set-Service TermService -StartupType Disabled' }
     $wmi = @(Get-WmiPersistence)
     if ($wmi) { Warn "WMI subscriptions still present: $(($wmi | ForEach-Object { "$($_.Kind) $($_.Name)" }) -join '; ')" }
+    if (Test-Path $AppCmd) {
+        # Read the way a scoring engine reads them: effective value at server level / site defaults.
+        $db = "$(& $AppCmd list config /section:system.webServer/directoryBrowse /text:enabled)".Trim()
+        if ($db -eq 'true') { Warn "IIS directory browsing is ON   fix: & '$AppCmd' set config /section:system.webServer/directoryBrowse /enabled:false" } else { Ok 'Checked: IIS directory browsing off' }
+        if ('ftpsvc' -in $GoodServices -or (Get-Service ftpsvc -ErrorAction SilentlyContinue)) {
+            $fa = "$(& $AppCmd list config /section:system.applicationHost/sites /text:siteDefaults.ftpServer.security.authentication.anonymousAuthentication.enabled)".Trim()
+            if ($fa -eq 'true') { Warn "FTP anonymous logon is ON   fix: & '$AppCmd' set config /section:system.applicationHost/sites '/siteDefaults.ftpServer.security.authentication.anonymousAuthentication.enabled:false' /commit:apphost" } else { Ok 'Checked: FTP anonymous logon off' }
+        }
+    }
     $off = @(Get-NetFirewallProfile | Where-Object { -not $_.Enabled })
     if ($off) { Warn "Firewall is OFF for: $($off.Name -join ', ')" } else { Ok 'Checked: firewall on for all profiles' }
     if (Get-Command Get-MpComputerStatus -ErrorAction SilentlyContinue) {
