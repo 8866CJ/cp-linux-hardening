@@ -107,8 +107,14 @@ if ($Audit) {
     Head 'Installed programs flagged as prohibited'
     Get-Installed | Where-Object { ($_.DisplayName -match $BadSoftware -or (Test-RemoveListed $_.DisplayName)) -and -not (Test-Required $_.DisplayName) } | ForEach-Object { Warn "Would be uninstalled: $($_.DisplayName) $($_.DisplayVersion)" }
     Get-Installed | Where-Object { $_.DisplayName -match $BadSoftware -and (Test-Required $_.DisplayName) } | ForEach-Object { Info "Kept (README requires it): $($_.DisplayName)" }
+    Head 'Every installed program with its verdict (KEEP = README requires it, REMOVE = would be uninstalled, UNKNOWN = decide by hand)'
+    Get-Installed | ForEach-Object {
+        $v = Get-ProgramVerdict $_.DisplayName; $line = "{0,-8}{1} {2}" -f $v, $_.DisplayName, $_.DisplayVersion
+        if ($v -eq 'REMOVE') { Warn "Would be uninstalled: $line" } elseif ($v -eq 'UNKNOWN') { Warn "UNKNOWN (decide by hand): $line" } else { Info $line }
+    }
     Head 'Services that would be stopped'
     foreach ($n in $BadServices.Keys) { $s = Get-Service $n -ErrorAction SilentlyContinue; if ($s -and -not ($s.Status -eq 'Stopped' -and $s.StartType -eq 'Disabled')) { Warn "Would be disabled: $n ($($BadServices[$n])) - now $($s.Status)/$($s.StartType)" } }
+    Get-SuspectServices | ForEach-Object { Warn "Would be removed: service $($_.Name) ($($_.DisplayName)) -> $($_.PathName)" }
     Head 'Shares'
     Get-SmbShare | Where-Object { $_.Name -notmatch $KeepShares } | ForEach-Object { Warn "Would be removed: share $($_.Name) -> $($_.Path)" }
     # Same decisions as the run (shared functions in the toolkit). Forensics evidence often lives here: answer first.
@@ -120,6 +126,8 @@ if ($Audit) {
     Get-StartupItems | ForEach-Object { Warn "Would be quarantined: startup item $($_.FullName)" }
     Get-ScheduledTask | Where-Object { $_.TaskPath -notlike '\Microsoft\*' -and (Test-SuspectTask $_) } | ForEach-Object { Warn "Would be deleted: task $($_.TaskPath)$($_.TaskName) -> $($_.Actions.Execute) $($_.Actions.Arguments)" }
     Get-WmiPersistence | ForEach-Object { Warn "Would be removed: WMI $($_.Kind) $($_.Name)" }
+    Get-IfeoDebuggers | ForEach-Object { Warn "Would be removed: IFEO debugger on $($_.Exe).exe -> $($_.Debugger)" }
+    Get-AccessibilityFakes | ForEach-Object { Warn "Would be restored with sfc /scanfile: $($_.File) is really $($_.Orig)" }
     Head 'Files (whole drive, takes a few minutes)'
     Get-BadFileHits (Get-ScanRoots) $false | Where-Object { $_.File.FullName -notmatch '\\AppData\\' } | ForEach-Object {
         if (Test-AutoDeleteFile $_) { Warn "Would be deleted: [$($_.Why)] $($_.File.FullName)" } else { Info "Kept, reported: [$($_.Why)] $($_.File.FullName)" }
@@ -132,7 +140,9 @@ if ($Audit) {
     }
     Head 'Listening ports (one snapshot)'
     $Auto = $true; $saved = $Cfg.ForensicsDone; $Cfg.ForensicsDone = $false   # CanDestroy is false: nothing below can remove anything
-    Show-Listeners 1 0
+    $rows = @(Get-Listeners 1 0)
+    $rows | Where-Object { $_.Scripts.Count -and $_.Flag -eq '!!' } | ForEach-Object { Warn "Would be killed: listener $($_.Name) on port $($_.Port) (pid $($_.ProcId)) running $($_.Scripts -join ', '); its launcher and script would be removed" }
+    Show-Listeners 1 0 $rows
     $Cfg.ForensicsDone = $saved
     Head 'Done'
     Info "Read every [!] line above against the README. Log: $Log"

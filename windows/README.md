@@ -19,7 +19,7 @@ These are a teammate's scripts (`CyberPatriot-Toolkit.ps1` and two per-round scr
 
 1. Take a VM snapshot (practice). Read the README and every Forensics Question.
 2. Copy `cp-config.example.psd1` to `cp-config.psd1` and fill it in (table below).
-3. Check, changing nothing. Besides accounts, services and shares, the audit lists every autorun, scheduled task, WMI subscription and file the run would remove (whole-drive scan, a few minutes): check those against the forensics questions first.
+3. Check, changing nothing. Besides accounts, services and shares, the audit lists every installed program with a verdict (KEEP = the README requires it, REMOVE = would be uninstalled, UNKNOWN = decide by hand) and every autorun, scheduled task, backdoor service, IFEO debugger, replaced accessibility tool (sethc, utilman, ...), script-running listener, WMI subscription and file the run would remove (whole-drive scan, a few minutes): check those against the forensics questions first. Autoruns, tasks and services that run a script file (.cmd .bat .ps1 .vbs .js .wsf) from outside Windows and Program Files count as backdoors even though cmd.exe or powershell.exe themselves are fine; the run deletes them, quarantines the script, and restores a replaced sethc/utilman with `sfc /scanfile` (only once ForensicsDone is set).
    ```powershell
    powershell -ExecutionPolicy Bypass -File .\CP-Run.ps1 -Audit
    ```
