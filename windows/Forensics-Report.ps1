@@ -140,9 +140,21 @@ Get-ScheduledTask | Where-Object { $_.TaskPath -notlike '\Microsoft\*' } | ForEa
     W "  $($_.TaskPath)$($_.TaskName) -> $($_.Actions.Execute) $($_.Actions.Arguments)   [runs as $($_.Principal.UserId) $($_.Principal.RunLevel); trigger $trig]"
 }
 W 'Run keys:'
-foreach ($k in 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run', 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run') {
+foreach ($k in 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run', 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce',
+               'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run', 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run') {
     (Get-ItemProperty $k).PSObject.Properties | Where-Object { $_.Name -notlike 'PS*' } | ForEach-Object { W "  $($_.Name) = $($_.Value)" }
 }
+# Questions ask for "the script in the all-users Startup folder" and "the name of the WMI event filter".
+W 'Startup folders (all users and each user):'
+Get-ChildItem "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\StartUp\*", 'C:\Users\*\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\*' -Force |
+    Where-Object { $_.Name -ne 'desktop.ini' } | ForEach-Object { W "  $($_.FullName)   -> $((Get-Content -LiteralPath $_.FullName -TotalCount 3) -join ' | ')" }
+W 'WMI event subscriptions (root\subscription; "SCM Event Log" is a Windows default):'
+Get-CimInstance -Namespace root/subscription -ClassName __EventFilter | ForEach-Object { W "  filter   $($_.Name)   [$($_.Query)]" }
+Get-CimInstance -Namespace root/subscription -ClassName __EventConsumer | ForEach-Object { W "  consumer $($_.Name)   [$($_.CommandLineTemplate)$($_.ScriptText)]" }
+Get-CimInstance -Namespace root/subscription -ClassName __FilterToConsumerBinding | ForEach-Object { W "  binding  $($_.Filter) -> $($_.Consumer)" }
+W 'Services not from Windows (unknown names can be backdoors):'
+Get-CimInstance Win32_Service | Where-Object { $_.PathName -and $_.PathName -notmatch '\\Windows\\(system32|SysWOW64|Microsoft\.NET|servicing)\\|Windows Defender|VMware' } |
+    ForEach-Object { W "  $($_.Name) [$($_.State)/$($_.StartMode)] $($_.PathName)" }
 W 'Listening TCP ports:'
 Get-NetTCPConnection -State Listen | Sort-Object LocalPort -Unique | ForEach-Object { $p = Get-Process -Id $_.OwningProcess; W ("  {0,-6} {1,-20} {2}" -f $_.LocalPort, $p.ProcessName, $p.Path) }
 W 'Files changed in the last 14 days (outside Windows, Program Files, AppData):'

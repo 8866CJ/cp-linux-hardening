@@ -103,11 +103,46 @@ function Select-Items($Items, [scriptblock]$Label, [scriptblock]$AutoPick = { $f
 }
 
 function Set-Reg($Path, $Name, $Value, $Label, $Type = 'DWord') {
+    $Desired.Add([pscustomobject]@{ Kind = 'reg'; Path = "$Path"; Name = $Name; Value = "$Value"; Type = $Type; Label = $(if ($Label) { $Label } else { "$Name = $Value" }) })
     try {
         if (-not (Test-Path $Path)) { New-Item $Path -Force | Out-Null }
         New-ItemProperty -Path $Path -Name $Name -Value $Value -PropertyType $Type -Force -ErrorAction Stop | Out-Null
         Ok $(if ($Label) { $Label } else { "$Name = $Value" })
     } catch { Warn "$Name : $($_.Exception.Message)" }
+}
+# Everything the run set (registry values, disabled services), re-read by Test-Desired at the end of the run and by
+# CP-Run.ps1 -Verify later: a setting that something reverted (a policy refresh, an installer, a broken WMI) shows up.
+$Desired = [Collections.Generic.List[object]]::new()
+function Test-Desired {
+    $bad = 0; $seen = @{}
+    foreach ($d in $Desired) {
+        $k = "$($d.Kind)|$($d.Path)|$($d.Name)"; if ($seen[$k]) { continue }; $seen[$k] = $true
+        if ($d.Kind -eq 'reg') {
+            $cur = (Get-ItemProperty -LiteralPath $d.Path -Name $d.Name -ErrorAction SilentlyContinue).($d.Name)
+            if ("$cur" -ne "$($d.Value)") {
+                $bad++; Warn "NOT SET: $($d.Label) ($($d.Path)\$($d.Name) is '$cur', want '$($d.Value)')   fix: New-Item '$($d.Path)' -Force -EA 0 | Out-Null; New-ItemProperty '$($d.Path)' '$($d.Name)' -Value $($d.Value) -PropertyType $($d.Type) -Force | Out-Null"
+            }
+        } elseif ($d.Kind -eq 'svc') {
+            $s = Get-Service $d.Name -ErrorAction SilentlyContinue
+            if ($s -and -not ($s.Status -eq 'Stopped' -and $s.StartType -eq 'Disabled')) {
+                $bad++; Warn "NOT SET: service $($d.Name) should be stopped and disabled (is $($s.Status)/$($s.StartType))   fix: Stop-Service $($d.Name) -Force; Set-Service $($d.Name) -StartupType Disabled"
+            }
+        }
+    }
+    if ($bad) { Warn "$bad setting(s) not in place - run the fix commands above" } else { Ok "Checked: all $($seen.Count) settings this run made are still in place" }
+}
+function Save-Desired { if ($Desired.Count) { $Desired | ConvertTo-Json -Depth 3 | Set-Content (Join-Path $Here 'cp-desired.json') } }
+# WMI can stop answering for a while (seen right after removing a WMI subscription: "The remote procedure call
+# failed"), and every CIM-based step after it then fails: network adapters, Defender, the final check, the scoring.
+function Wait-Wmi {
+    for ($i = 0; $i -lt 2; $i++) {
+        for ($t = 0; $t -lt 12; $t++) {
+            if (Get-CimInstance Win32_OperatingSystem -ErrorAction SilentlyContinue) { if ($i -or $t) { Ok 'WMI answers again' }; return $true }
+            Start-Sleep 5
+        }
+        if ($i -eq 0) { Warn 'WMI is not answering - restarting the Windows Management Instrumentation service'; Restart-Service Winmgmt -Force -ErrorAction SilentlyContinue }
+    }
+    Warn 'WMI still not answering: reboot, then run CP-Run.ps1 -Verify'; $false
 }
 
 # Edits one section of the local security policy: [System Access] (password/lockout/guest/anon) or [Privilege Rights].
@@ -320,6 +355,7 @@ function Set-SecurityOptions {
         @($lsa, 'EveryoneIncludesAnonymous', 0, 'Everyone permissions do not apply to anonymous'),
         @($lsa, 'NoLMHash', 1, 'Do not store LAN Manager hash'),
         @($lsa, 'LmCompatibilityLevel', 5, 'NTLMv2 only, refuse LM & NTLM'),
+        @('HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\DNSClient', 'EnableMulticast', 0, 'LLMNR (multicast name resolution) off'),
         @($lsa, 'SCENoApplyLegacyAuditPolicy', 1, 'Audit subcategory settings override categories'),
         @($lsa, 'RunAsPPL', 1, 'LSA protection'),
         @('HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\WDigest', 'UseLogonCredential', 0, 'WDigest plaintext creds off'),
@@ -519,8 +555,10 @@ function Set-RemoteAccess($Rdp) {
         '^(n|off)' {
             Set-Reg $ts fDenyTSConnections 1 'Remote Desktop disabled'
             Disable-NetFirewallRule -Group $rdpRules -ErrorAction SilentlyContinue
-            if (Ask 'Also stop & disable the Remote Desktop service (TermService)?') {
+            # README says Remote Desktop is not needed: the service itself is scored, not only the connection setting.
+            if (Ask 'Also stop & disable the Remote Desktop service (TermService)?' $true) {
                 Stop-Service TermService -Force -ErrorAction SilentlyContinue; sc.exe config TermService start= disabled | Out-Null; Ok 'TermService disabled'
+                $Desired.Add([pscustomobject]@{ Kind = 'svc'; Name = 'TermService' })
             }
         }
     }
@@ -560,7 +598,7 @@ function Set-Services {
         if (Ask "$label ($name) is $($s.Status)/$($s.StartType) - stop & disable?" $true) {
             Stop-Service $name -Force -ErrorAction SilentlyContinue
             sc.exe config $name start= disabled | Out-Null
-            if ($LASTEXITCODE -eq 0) { Ok "$label service has been stopped and disabled" } else { Warn "Could not disable $name" }
+            if ($LASTEXITCODE -eq 0) { Ok "$label service has been stopped and disabled"; $Desired.Add([pscustomobject]@{ Kind = 'svc'; Name = $name }) } else { Warn "Could not disable $name" }
         }
     }
     Head 'Remote management / polling agents (README: company uses none)'
@@ -828,6 +866,7 @@ function Invoke-Review {
 
     Head 'WMI event subscriptions (fileless persistence)'
     Remove-WmiPersistence
+    [void](Wait-Wmi)
 
     Head 'hosts file'
     $hosts = "$env:windir\System32\drivers\etc\hosts"
@@ -1944,6 +1983,11 @@ function Start-VmwareUserAgent {
 
 # Re-reads the settings that matter most after everything else has run. Scores can lag a minute or two behind.
 function Invoke-FinalCheck {
+    [void](Wait-Wmi)
+    Test-Desired
+    if ("$($Cfg.RemoteDesktop)" -match '^(off|n)' -and (Get-Service TermService -ErrorAction SilentlyContinue).Status -eq 'Running') { Warn 'Remote Desktop service still running but the README does not need it   fix: Stop-Service TermService -Force; Set-Service TermService -StartupType Disabled' }
+    $wmi = @(Get-WmiPersistence)
+    if ($wmi) { Warn "WMI subscriptions still present: $(($wmi | ForEach-Object { "$($_.Kind) $($_.Name)" }) -join '; ')" }
     $off = @(Get-NetFirewallProfile | Where-Object { -not $_.Enabled })
     if ($off) { Warn "Firewall is OFF for: $($off.Name -join ', ')" } else { Ok 'Checked: firewall on for all profiles' }
     if (Get-Command Get-MpComputerStatus -ErrorAction SilentlyContinue) {

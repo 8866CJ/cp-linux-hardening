@@ -3,16 +3,16 @@
 param([string]$Toolkit = (Join-Path (Split-Path $PSScriptRoot) 'CyberPatriot-Toolkit.ps1'))
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($Toolkit, [ref]$null, [ref]$null)
 $fns = 'Test-Suspect', 'Get-RunEntries', 'Test-SuspectRun', 'Test-SuspectTask', 'Get-StartupItems', 'Get-WmiPersistence',
-       'Get-BadFileHits', 'Test-AutoDeleteFile', 'Test-KeptPath', 'Get-SensitiveHits', 'Test-AutoQuarantineSensitive'
+       'Get-BadFileHits', 'Test-AutoDeleteFile', 'Test-KeptPath', 'Get-SensitiveHits', 'Test-AutoQuarantineSensitive', 'Set-Reg', 'Test-Desired'
 $vars = 'SuspectCmd', 'TrustedExe', 'RunKeys', 'WmiDefault', 'MediaExt', 'ImageExt', 'SuspectName', 'SuspectExt', 'NotScanned',
-        'ToolFilePattern', 'TextExt', 'SensitivePattern', 'SensitiveName', 'BadSoftware', 'GamePattern', 'RemoteToolPattern'
+        'ToolFilePattern', 'TextExt', 'SensitivePattern', 'SensitiveName', 'BadSoftware', 'GamePattern', 'RemoteToolPattern', 'Desired'
 foreach ($a in $ast.EndBlock.Statements) {
     if ($a -is [System.Management.Automation.Language.AssignmentStatementAst] -and $a.Left.VariablePath.UserPath -in $vars) { . ([scriptblock]::Create($a.Extent.Text)) }
     if ($a -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $a.Name -in $fns) { . ([scriptblock]::Create($a.Extent.Text)) }
 }
 $missing = $fns | Where-Object { -not (Get-Command $_ -ErrorAction SilentlyContinue) }
 if ($missing) { throw "not loaded: $missing" }
-function Warn($m) {}
+$script:warned = @(); function Warn($m) { $script:warned += $m }; function Ok($m) {}
 
 $Cfg = @{ KeepPaths = @(); Shares = @(); QuarantineSensitiveInShares = $true }
 $t = Join-Path $env:SystemDrive\ 'cp-preview-test'; Remove-Item $t -Recurse -Force -ErrorAction SilentlyContinue
@@ -42,5 +42,16 @@ $run = @(Get-RunEntries); "this PC: $($run.Count) Run entries, suspect: $(@($run
 $tasks = @(Get-ScheduledTask | Where-Object { $_.TaskPath -notlike '\Microsoft\*' -and (Test-SuspectTask $_) }); "this PC: suspect tasks: $($tasks.Count)"
 "this PC: startup items: $(@(Get-StartupItems).Count)   WMI subscriptions: $(@(Get-WmiPersistence).Count)"
 Remove-Item $t -Recurse -Force
+
+# Verify: what the run set is re-read; a reverted value is reported with its fix (HKCU test key, removed after).
+$k = 'HKCU:\Software\cp-verify-test'
+Set-Reg $k Probe 1 'test value'
+$script:warned = @(); Test-Desired
+if ($script:warned) { throw "fresh setting reported as not set: $script:warned" }
+Set-ItemProperty $k Probe 0
+$script:warned = @(); Test-Desired
+if (-not ($script:warned -match 'NOT SET: test value .*fix: ')) { throw "reverted setting not reported: $script:warned" }
+Remove-Item $k -Recurse -Force
+"verify: a reverted setting is reported with its fix command"
 'ALL CHECKS PASSED'
 

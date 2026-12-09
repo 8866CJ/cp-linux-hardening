@@ -15,7 +15,8 @@
 param(
     [string]$Config,
     [switch]$Audit,
-    [switch]$ForensicsDone   # same as ForensicsDone = $true in the config, without editing it
+    [switch]$ForensicsDone,  # same as ForensicsDone = $true in the config, without editing it
+    [switch]$Verify          # read-only: re-check everything the last run set (cp-desired.json) + the final checks
 )
 
 $NoOptions = $PSBoundParameters.Count -eq 0   # read now: dot-sourcing the toolkit below resets $PSBoundParameters
@@ -27,6 +28,7 @@ if (-not $me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     if ($Config) { $extra += " -Config `"$Config`"" }
     if ($Audit)  { $extra += ' -Audit' }
     if ($ForensicsDone) { $extra += ' -ForensicsDone' }
+    if ($Verify) { $extra += ' -Verify' }
     Start-Process powershell.exe "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`"$extra" -Verb RunAs
     exit
 }
@@ -70,6 +72,14 @@ if (-not (Test-Path $Config)) {
 try { Use-CpConfig (Resolve-Path $Config).Path } catch { Warn "The config could not be read: $($_.Exception.Message)"; Read-Host "`n  Press Enter to close" | Out-Null; exit 1 }
 if ($ForensicsDone) { $Cfg.ForensicsDone = $true }
 if ($choice -eq '3') { Head 'Forensics answers'; Set-ForensicsAnswers; Read-Host "`n  Press Enter to close" | Out-Null; exit }
+# -Verify: read-only. Points missing or a score that dropped: what the last run set and is no longer in place, with fixes.
+if ($Verify) {
+    $j = Join-Path $PSScriptRoot 'cp-desired.json'
+    if (Test-Path $j) { @(Get-Content $j -Raw | ConvertFrom-Json) | ForEach-Object { $Desired.Add($_) } } else { Warn 'No cp-desired.json: run CP-Run.ps1 first. Only the general checks follow.' }
+    Say "`n  VERIFY - nothing is changed   ($($Desired.Count) settings from the last run)" White
+    Head 'Final check'; Invoke-FinalCheck
+    Read-Host "`n  Press Enter to close" | Out-Null; exit
+}
 if (-not (Test-CpConfig)) {
     Warn 'The config failed its checks (see above). Nothing was changed.'
     Read-Host "`n  Press Enter to close" | Out-Null; exit 1
@@ -185,6 +195,7 @@ Step 'Action Center' { Set-ActionCenter }
 if ($Cfg.DefaultBrowser) { Step "Default browser -> $($Cfg.DefaultBrowser)" { Set-DefaultBrowser $Cfg.DefaultBrowser } }
 Step 'Firewall rules left behind by uninstalls' { Remove-StaleFirewallRules }
 Step 'Final check' { Invoke-FinalCheck }
+Save-Desired   # for CP-Run.ps1 -Verify later
 
 Head 'Done'
 Ok "Automatic run finished in $([int]((Get-Date) - $t0).TotalSeconds)s"

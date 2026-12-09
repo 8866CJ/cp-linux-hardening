@@ -29,6 +29,7 @@ These are a teammate's scripts (`CyberPatriot-Toolkit.ps1` and two per-round scr
    powershell -ExecutionPolicy Bypass -File .\CP-Run.ps1
    ```
 6. Read `CP-Errors-<time>.txt` on the Desktop. Every `[!]` line is something a person has to decide. The "removed / quarantined this run" list under it shows what was already dealt with: a file warned about above may be in it (and in `C:\cp-quarantine`).
+   Points missing, or the score dropped? `powershell -ExecutionPolicy Bypass -File .\CP-Run.ps1 -Verify` (read-only) re-checks every registry value and service the run set, plus WMI subscriptions, firewall, Defender and the README accounts, and prints the command that fixes each one that is not in place.
 7. Click through any uninstaller windows, reboot, wait two minutes, read the scoring report.
 8. Use `CyberPatriot-Toolkit.ps1` (menu) for anything left. Menu option `C` loads the same config.
 
