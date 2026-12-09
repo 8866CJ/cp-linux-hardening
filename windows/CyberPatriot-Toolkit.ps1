@@ -43,11 +43,13 @@ function Get-NewPassword {
 # Runs one step; any error it throws or prints is turned into a logged [!] warning so it lands in the error report.
 function Step($Name, [scriptblock]$Do) {
     Head $Name
+    $sw = [Diagnostics.Stopwatch]::StartNew()
     try {
         & $Do 2>&1 | ForEach-Object {
             if ($_ -is [Management.Automation.ErrorRecord]) { Warn "$Name : $($_.Exception.Message) (line $($_.InvocationInfo.ScriptLineNumber))" } else { $_ }
         }
     } catch { Warn "$Name FAILED: $($_.Exception.Message) (line $($_.InvocationInfo.ScriptLineNumber))" }
+    if ($sw.Elapsed.TotalSeconds -ge 5) { $t = "[t] {0}: {1:N0}s" -f $Name, $sw.Elapsed.TotalSeconds; Say "  $t" DarkGray; Add-Content $Log $t -ErrorAction SilentlyContinue }
 }
 
 # Appends this window's [!] lines to the error report on the Desktop (set by the automatic scripts).
@@ -1211,6 +1213,19 @@ function Get-AutoAnswer($Question) {
         if ($s -match '^[01]{8}(\s+[01]{8})*$') { return (-join ($s -split '\s+' | ForEach-Object { [char][Convert]::ToByte($_, 2) })).Trim() }
     }
 }
+# The question without its ANSWER lines and without example text (CyberPatriot files show an example answer, e.g.
+# "EXAMPLE: C:\Windows\System32\cmd.exe" - its path, hash or encoded string must not be solved instead of the real one).
+function Get-QuestionText($Text) {
+    $out = @(); $inExample = $false
+    foreach ($l in $Text -split "`r?`n") {
+        if ($l -match '^\s*ANSWER\s*:') { $inExample = $false; continue }
+        if ($l -match '(?i)^\s*(examples?|e\.g\.?|for example|sample answer)\s*:?\s*$') { $inExample = $true; continue }   # label alone: example block follows
+        if ($inExample) { if ($l.Trim()) { continue } else { $inExample = $false } }
+        $l = $l -replace '(?i)\((\s*(e\.g\.?|eg|for example|examples?)\b[^)]*)\)', '' -replace '(?i)\b(examples?|e\.g\.|for example|sample answer)(\s*:|\s+-\s).*$', ''
+        $out += $l
+    }
+    $out -join "`n"
+}
 function Set-ForensicsAnswers($Dir = [Environment]::GetFolderPath('Desktop')) {
     $given = if ($Cfg.ForensicsAnswers) { $Cfg.ForensicsAnswers } else { @{} }
     $files = @(Get-ChildItem -LiteralPath $Dir -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^Forensics?\s*Question\s*(\d+)' } | Sort-Object Name)
@@ -1222,23 +1237,32 @@ function Set-ForensicsAnswers($Dir = [Environment]::GetFolderPath('Desktop')) {
                elseif ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) { New-Object Text.UTF8Encoding $true }
                else { New-Object Text.UTF8Encoding $false }
         $text = $enc.GetString($bytes); if ($text.Length -and $text[0] -eq [char]0xFEFF) { $text = $text.Substring(1) }
-        $m = [regex]::Match($text, '(?im)^([ \t]*ANSWER:)[ \t]*([^\r\n]*?)[ \t]*(?=\r?$)')
-        if (-not $m.Success) { Warn "$($f.Name): no 'ANSWER:' line - answer it by hand"; continue }
-        $current = $m.Groups[2].Value; $placeholder = $current -eq '' -or $current -match '^<.*>$'
-        $answer = $null; $from = ''
-        foreach ($k in $given.Keys) { if ([int]"$k" -eq $num) { $answer = "$($given[$k])"; $from = 'config' } }
-        if (-not $answer -and $placeholder) {
-            $question = ($text -split "`r?`n" | Where-Object { $_ -notmatch '^\s*ANSWER:' }) -join "`n"
-            $answer = Get-AutoAnswer $question; $from = 'worked out automatically'
+        $all = @([regex]::Matches($text, '(?im)^([ \t]*ANSWER[ \t]*:)[ \t]*([^\r\n]*?)[ \t]*(?=\r?$)'))
+        if (-not $all) { Warn "$($f.Name): no 'ANSWER:' line - answer it by hand"; continue }
+        # Blank / <Type Answer Here> lines are the ones to fill; an ANSWER line that already has text before them is
+        # the example. Several blank lines = a multi-part question: config gives @('a', 'b') and they fill in order.
+        $blank = @($all | Where-Object { $_.Groups[2].Value -eq '' -or $_.Groups[2].Value -match '^<.*>$' })
+        $answers = @(); $from = ''
+        foreach ($k in $given.Keys) { if ([int]"$k" -eq $num) { $answers = @($given[$k] | ForEach-Object { "$_" } | Where-Object { $_ }); $from = 'config' } }
+        if (-not $answers -and $blank) {
+            $a = Get-AutoAnswer (Get-QuestionText $text); if ($a) { $answers = @($a); $from = 'worked out automatically' }
         }
-        if (-not $answer) {
-            if ($placeholder) { Warn "$($f.Name): not answered - send the forensics report and put the answer in ForensicsAnswers" } else { Say "  [=] $($f.Name): keeping the answer typed in the file ($current)" DarkGreen }
+        $last = $all[-1]
+        if (-not $answers) {
+            if ($blank) { Warn "$($f.Name): not answered - send the forensics report and put the answer in ForensicsAnswers" } else { Say "  [=] $($f.Name): keeping the answer typed in the file ($($last.Groups[2].Value))" DarkGreen }
             continue
         }
-        if ($current -eq $answer) { Say "  [=] $($f.Name): already answered ($answer)" DarkGreen; continue }
-        $new = $text.Substring(0, $m.Index) + "$($m.Groups[1].Value) $answer" + $text.Substring($m.Index + $m.Length)
+        # Already answered (a rerun): no blank lines left - the answer lines are the last ones in the file.
+        $targets = if ($blank) { $blank } else { @($all | Select-Object -Last $answers.Count) }
+        if ($blank.Count -gt 1 -and $answers.Count -eq 1) { Warn "$($f.Name): has $($blank.Count) ANSWER lines but one answer was given - the rest are left blank" }
+        $edits = @(); for ($i = 0; $i -lt [Math]::Min($targets.Count, $answers.Count); $i++) { if ($targets[$i].Groups[2].Value -ne $answers[$i]) { $edits += , @($targets[$i], $answers[$i]) } }
+        if (-not $edits) { Say "  [=] $($f.Name): already answered ($($answers -join ' | '))" DarkGreen; continue }
+        $new = $text
+        foreach ($e in @($edits | Sort-Object { $_[0].Index } -Descending)) {
+            $new = $new.Substring(0, $e[0].Index) + "$($e[0].Groups[1].Value) $($e[1])" + $new.Substring($e[0].Index + $e[0].Length)
+        }
         [IO.File]::WriteAllBytes($f.FullName, $enc.GetPreamble() + $enc.GetBytes($new))
-        Ok "$($f.Name): ANSWER: $answer  ($from)"
+        Ok "$($f.Name): ANSWER: $($answers -join ' | ')  ($from)"
     }
 }
 
@@ -1692,17 +1716,25 @@ function Remove-Backdoor($Path) {
 }
 
 function Find-RenamedTools {
+    Info 'Checking every .exe in Windows, System32 and SysWOW64 (takes a minute)...'
+    $sus = @(Get-RenamedToolHits (Get-ChildItem "$env:windir\System32\*.exe", "$env:windir\SysWOW64\*.exe", "$env:windir\*.exe" -Force -ErrorAction SilentlyContinue))
     # The Windows features window removes Telnet/TFTP while the run goes on; a file caught mid-removal reads as
-    # unsigned with no version info (telnet.exe on the first Windows 11 run). Let that window finish first.
-    if ($Auto -and $ErrorReport) {
+    # unsigned with no version info (telnet.exe on the first Windows 11 run). Only when something was flagged:
+    # let that window finish, then look at the flagged files again.
+    if ($sus -and $Auto -and $ErrorReport) {
         $end = (Get-Date).AddMinutes(5)
         while ((Get-Date) -lt $end -and -not (Select-String -LiteralPath $ErrorReport -Pattern '^===== Windows features' -Quiet -ErrorAction SilentlyContinue)) {
-            Info 'Waiting for the Windows features window to finish before reading System32...'; Start-Sleep 10
+            Info 'Something looked odd in System32 - waiting for the Windows features window to finish, then checking again...'; Start-Sleep 10
         }
+        $sus = @(Get-RenamedToolHits @($sus | ForEach-Object { Get-Item -LiteralPath $_.File.FullName -Force -ErrorAction SilentlyContinue }))
     }
-    Info 'Checking every .exe in Windows, System32 and SysWOW64 (takes a minute)...'
+    foreach ($s in $sus) { Warn "$(if ($s.Bad) { 'BACKDOOR? ' })$($s.File.FullName) $($s.Why)" }
+    Select-Items $sus { "{0}{1}  - {2}" -f $(if ($_.Bad) { '!! ' } else { '' }), $_.File.FullName, $_.Why } { $_.Bad -and (CanDestroy) -and $_.File.FullName -notmatch 'CyberPatriot|Bluefire' } |
+        ForEach-Object { Remove-Backdoor $_.File.FullName }
+}
+function Get-RenamedToolHits($Files) {
     $listening = @(Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | ForEach-Object { (Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue).Path } | Where-Object { $_ })
-    $sus = foreach ($f in Get-ChildItem "$env:windir\System32\*.exe", "$env:windir\SysWOW64\*.exe", "$env:windir\*.exe" -Force -ErrorAction SilentlyContinue) {
+    foreach ($f in @($Files | Where-Object { $_ })) {
         $vi = $f.VersionInfo
         $orig = "$($vi.OriginalFilename)" -replace '\.mui$', ''
         $why = $null; $bad = $false
@@ -1719,9 +1751,6 @@ function Find-RenamedTools {
         }
         if ($why) { [pscustomobject]@{ File = $f; Why = $why; Bad = $bad } }
     }
-    foreach ($s in $sus) { Warn "$(if ($s.Bad) { 'BACKDOOR? ' })$($s.File.FullName) $($s.Why)" }
-    Select-Items $sus { "{0}{1}  - {2}" -f $(if ($_.Bad) { '!! ' } else { '' }), $_.File.FullName, $_.Why } { $_.Bad -and (CanDestroy) -and $_.File.FullName -notmatch 'CyberPatriot|Bluefire' } |
-        ForEach-Object { Remove-Backdoor $_.File.FullName }
 }
 
 # Ports -> program name, file, original file name and signature. Several snapshots, because a backdoor that

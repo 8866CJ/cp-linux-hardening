@@ -5,7 +5,8 @@ $ast = [System.Management.Automation.Language.Parser]::ParseFile($Toolkit, [ref]
 $fns = 'Test-Suspect', 'Get-RunEntries', 'Test-SuspectRun', 'Test-SuspectTask', 'Get-StartupItems', 'Get-WmiPersistence',
        'Get-BadFileHits', 'Test-AutoDeleteFile', 'Test-KeptPath', 'Get-SensitiveHits', 'Test-AutoQuarantineSensitive', 'Set-Reg', 'Test-Desired', 'Save-Desired', 'Read-Desired',
        'Get-LaunchPaths', 'Test-ScriptLauncher', 'Get-FileTrust', 'Get-ServiceExe', 'Test-SuspectService', 'Get-SuspectServices', 'Get-ProgramVerdict',
-       'Test-Required', 'Test-RemoveListed', 'Get-IfeoDebuggers', 'Get-AccessibilityFakes', 'Get-Listeners', 'Get-Installed'
+       'Test-Required', 'Test-RemoveListed', 'Get-IfeoDebuggers', 'Get-AccessibilityFakes', 'Get-Listeners', 'Get-Installed',
+       'Get-QuestionText', 'Get-AutoAnswer', 'Resolve-QuestionPath', 'Set-ForensicsAnswers', 'Get-RenamedToolHits'
 $vars = 'SuspectCmd', 'TrustedExe', 'RunKeys', 'WmiDefault', 'MediaExt', 'ImageExt', 'SuspectName', 'SuspectExt', 'NotScanned',
         'ToolFilePattern', 'TextExt', 'SensitivePattern', 'SensitiveName', 'BadSoftware', 'GamePattern', 'RemoteToolPattern', 'Desired',
         'RmmPattern', 'LaunchTrusted', 'ScriptExtRx', 'ServiceKeep', 'GoodServices', 'BadServices', 'CodeExt', 'script:SigCache'
@@ -123,5 +124,25 @@ if (-not ($script:warned -match 'NOT SET: test value .*fix: ')) { throw "reloade
 Remove-Item $Here -Recurse -Force
 Remove-Item $k -Recurse -Force
 "verify: a reverted setting is reported with its fix command"
+# Forensics files in the real CyberPatriot shape: an example answer (with its own path / hash / ANSWER line) before the blank one.
+function Say($m, $c) {}
+$fq = Join-Path $env:SystemDrive\ 'cp-fq-test'; Remove-Item $fq -Recurse -Force -ErrorAction SilentlyContinue; New-Item -ItemType Directory $fq | Out-Null
+Set-Content "$fq\real.txt" 'real file' -NoNewline; Set-Content "$fq\decoy.txt" 'decoy' -NoNewline; Set-Content "$fq\msg.txt" 'c2VjcmV0IG1lc3NhZ2U=' -NoNewline
+Set-Content "$fq\Forensics Question 1.txt" "Forensics Question 1`r`nWhat is the SHA-256 hash of $fq\real.txt?`r`n`r`nEXAMPLE: $fq\decoy.txt has 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08`r`n`r`nANSWER: <Type Answer Here>"
+Set-Content "$fq\Forensics Question 2.txt" "Forensics Question 2`r`nWhat is the share name?`r`n`r`nEXAMPLE:`r`nANSWER: Public`$`r`n`r`nANSWER: <Type Answer Here>"
+Set-Content "$fq\Forensics Question 3.txt" "Forensics Question 3`r`nList both unauthorized users.`r`n`r`nANSWER: <Type Answer Here>`r`nANSWER: <Type Answer Here>"
+Set-Content "$fq\Forensics Question 4.txt" "Forensics Question 4`r`nDecode the message in $fq\msg.txt (for example, $fq\decoy.txt would decode to: decoy)`r`n`r`nANSWER:"
+$Cfg = @{ ForensicsAnswers = @{ 2 = 'Payroll$'; 3 = @('flint', 'mallory') } }
+Set-ForensicsAnswers $fq
+$want = (Get-FileHash "$fq\real.txt" -Algorithm SHA256).Hash.ToLower()
+$q = 1..4 | ForEach-Object { Get-Content "$fq\Forensics Question $_.txt" -Raw }
+if ($q[0] -notmatch "(?m)^ANSWER: $want\r?$") { throw "Q1: example path/hash was used: $($q[0])" }
+if ($q[1] -notmatch '(?m)^ANSWER: Public\$\r?$' -or $q[1] -notmatch '(?m)^ANSWER: Payroll\$\r?$') { throw "Q2: example ANSWER line overwritten: $($q[1])" }
+if ($q[2] -notmatch '(?m)^ANSWER: flint\r?$' -or $q[2] -notmatch '(?m)^ANSWER: mallory\r?$') { throw "Q3: multi-part answers not filled: $($q[2])" }
+if ($q[3] -notmatch '(?m)^ANSWER: secret message\r?$') { throw "Q4: decode wrong: $($q[3])" }
+Set-ForensicsAnswers $fq   # rerun changes nothing
+if ((1..4 | ForEach-Object { Get-Content "$fq\Forensics Question $_.txt" -Raw }) -join '' -ne ($q -join '')) { throw 'rerun changed the answer files' }
+Remove-Item $fq -Recurse -Force
+"forensics: example lines ignored, multi-part answers filled, rerun is a no-op"
 'ALL CHECKS PASSED'
 

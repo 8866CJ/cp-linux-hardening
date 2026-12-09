@@ -60,6 +60,20 @@ function Show-Decoded($s) {
     if ($s -match '^[01]{8}( [01]{8})+$') { W "    binary -> $(-join ($s -split ' ' | ForEach-Object { [char][Convert]::ToByte($_, 2) }))" }
 }
 
+# Same as Get-QuestionText in CyberPatriot-Toolkit.ps1 (this script runs on its own).
+# The question without its ANSWER lines and without example text (CyberPatriot files show an example answer, e.g.
+# "EXAMPLE: C:\Windows\System32\cmd.exe" - its path, hash or encoded string must not be solved instead of the real one).
+function Get-QuestionText($Text) {
+    $out = @(); $inExample = $false
+    foreach ($l in $Text -split "`r?`n") {
+        if ($l -match '^\s*ANSWER\s*:') { $inExample = $false; continue }
+        if ($l -match '(?i)^\s*(examples?|e\.g\.?|for example|sample answer)\s*:?\s*$') { $inExample = $true; continue }   # label alone: example block follows
+        if ($inExample) { if ($l.Trim()) { continue } else { $inExample = $false } }
+        $l = $l -replace '(?i)\((\s*(e\.g\.?|eg|for example|examples?)\b[^)]*)\)', '' -replace '(?i)\b(examples?|e\.g\.|for example|sample answer)(\s*:|\s+-\s).*$', ''
+        $out += $l
+    }
+    $out -join "`n"
+}
 $questions = @(Get-ChildItem -LiteralPath $QuestionDir -File | Where-Object { $_.Name -match '^Forensics?\s*Question' } | Sort-Object Name)
 if (-not $questions) { Write-Host "No 'Forensics Question' files in $QuestionDir" -ForegroundColor Yellow }
 $users = @(Get-LocalUser | ForEach-Object { $_.Name })
@@ -71,7 +85,7 @@ foreach ($q in $questions) {
     # The question itself (comment lines kept - they often hold the example answer format).
     $text -split "`r?`n" | Where-Object { $_.Trim() } | ForEach-Object { W "  $_" }
     W ''; W '  EVIDENCE'
-    $body = ($text -split "`r?`n" | Where-Object { $_ -notmatch '^\s*ANSWER\s*:' }) -join "`n"
+    $body = Get-QuestionText $text   # no ANSWER lines, no example answer (its hash would send a whole-drive search)
     $wantHash = $body -match '(?i)\b(hash|md5|sha-?1|sha-?256)\b'
 
     # Files the question names: quoted text and anything that looks like name.ext
