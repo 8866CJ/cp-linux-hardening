@@ -35,6 +35,7 @@ if (-not $me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
 $Toolkit = Join-Path $PSScriptRoot 'CyberPatriot-Toolkit.ps1'
 if (-not (Test-Path $Toolkit)) { Write-Host "CyberPatriot-Toolkit.ps1 must be in the same folder as this script ($PSScriptRoot)." -ForegroundColor Red; Read-Host; exit 1 }
 . $Toolkit
+. (Join-Path $PSScriptRoot 'CP-Extras.ps1')   # extra findings: shown always, fixed only when named in the config's Fix list
 
 # No options given: a menu, so nothing long has to be typed on the VM.
 if ($NoOptions) {
@@ -144,6 +145,8 @@ if ($Audit) {
     $rows = @(Get-Listeners 1 0)
     $rows | Where-Object { $_.Scripts.Count -and $_.Flag -eq '!!' } | ForEach-Object { Warn "Would be killed: listener $($_.Name) on port $($_.Port) (pid $($_.ProcId)) running $($_.Scripts -join ', '); its launcher and script would be removed" }
     Show-Listeners 1 0 $rows
+    Head 'Extra findings (fixed only when the name is in the config''s Fix list)'
+    foreach ($f in Get-ExtraFindings) { foreach ($l in $f.Found) { Warn "Extra finding [$($f.Name)$(if ($f.Name -in @($Cfg.Fix)) { ' - in Fix, would be fixed' })] $($f.Label): $l" } }
     $Cfg.ForensicsDone = $saved
     Head 'Done'
     Info "Read every [!] line above against the README. Log: $Log"
@@ -195,11 +198,11 @@ Step 'Prohibited software, unknown program folders, old versions' { Remove-BadSo
 Step 'Prohibited files (whole drive)' { Find-BadFiles }
 Step 'Files containing passwords or personal data' { Find-SensitiveFiles (@('C:\Users') + $sharePaths + @(Get-IisRoots)) (@('C:\Users') + $sharePaths) }
 Step 'Backdoors, autoruns, tasks, shares, hosts, listeners' { Invoke-Review }
+Step 'Extra findings (fixed only if named in the config''s Fix list)' { Invoke-Extras }
 if ($global:DefenderScanPending) { Step 'Defender update + scan (new window, after the WMI cleanup)' { Start-DefenderScan } }
 Step 'Network adapters' { Set-NetworkAdapters $KeepBindings }
 if ($IisCritical) { Step 'IIS (critical): directory browsing off + hardening' { Set-IIS } }
 if ('ftpsvc' -in $GoodServices) { Step 'FTP (critical): named accounts only' { Set-FtpSecurity } }
-if ('DNS' -in $GoodServices) { Step 'DNS (critical): no zone transfers' { Set-DnsHardening } }
 foreach ($sh in $Cfg.Shares) { Step "README share $($sh.Name)" { Set-ReadmeShare $sh } }
 if ('LanmanServer' -in $GoodServices -or 'Spooler' -in $GoodServices) { Step 'File and printer sharing (critical)' { Enable-FileAndPrinterSharing -Printers:('Spooler' -in $GoodServices) } }
 foreach ($kp in @($Cfg.KeepPaths) + $sharePaths) { Step "Planted permissions under $kp" { if (CanDestroy "fix permissions under $kp") { Repair-FolderAcl $kp } } }

@@ -6,7 +6,7 @@ $fns = 'Test-Suspect', 'Get-RunEntries', 'Test-SuspectRun', 'Test-SuspectTask', 
        'Get-BadFileHits', 'Test-AutoDeleteFile', 'Test-KeptPath', 'Get-SensitiveHits', 'Test-AutoQuarantineSensitive', 'Set-Reg', 'Test-Desired', 'Save-Desired', 'Read-Desired',
        'Get-LaunchPaths', 'Test-ScriptLauncher', 'Get-FileTrust', 'Get-ServiceExe', 'Test-SuspectService', 'Get-SuspectServices', 'Get-ProgramVerdict',
        'Test-Required', 'Test-RemoveListed', 'Get-IfeoDebuggers', 'Get-AccessibilityFakes', 'Get-Listeners', 'Get-Installed',
-       'Get-QuestionText', 'Get-AutoAnswer', 'Resolve-QuestionPath', 'Set-ForensicsAnswers', 'Get-RenamedToolHits'
+       'Get-QuestionText', 'Get-AutoAnswer', 'Resolve-QuestionPath', 'Set-ForensicsAnswers', 'Get-RenamedToolHits', 'CanDestroy'
 $vars = 'SuspectCmd', 'TrustedExe', 'RunKeys', 'WmiDefault', 'MediaExt', 'ImageExt', 'SuspectName', 'SuspectExt', 'NotScanned',
         'ToolFilePattern', 'TextExt', 'SensitivePattern', 'SensitiveName', 'BadSoftware', 'GamePattern', 'RemoteToolPattern', 'Desired',
         'RmmPattern', 'LaunchTrusted', 'ScriptExtRx', 'ServiceKeep', 'GoodServices', 'BadServices', 'CodeExt', 'script:SigCache'
@@ -147,5 +147,31 @@ Set-ForensicsAnswers $fq   # rerun changes nothing
 if ((1..4 | ForEach-Object { Get-Content "$fq\Forensics Question $_.txt" -Raw }) -join '' -ne ($q -join '')) { throw 'rerun changed the answer files' }
 Remove-Item $fq -Recurse -Force
 "forensics: example lines ignored, multi-part answers filled, rerun is a no-op"
+# Extra findings (CP-Extras.ps1): every check runs read-only; a fix runs only when named in Fix AND found.
+. (Join-Path (Split-Path $PSScriptRoot) 'CP-Extras.ps1')
+$all = @(Get-ExtraFindings)
+if ($all.Count -lt 16) { throw "extras: only $($all.Count) checks" }
+"extras on this PC: $(@($all | Where-Object { $_.Found } | ForEach-Object { "$($_.Name)($(@($_.Found).Count))" }) -join ' ')"
+$script:fixed = 0
+$Extras['TestX'] = @{ Label = 'test'; Detect = { 'something' }; Fix = { $script:fixed++ } }
+$Extras['TestY'] = @{ Label = 'test'; Detect = { }; Fix = { $script:fixed += 100 } }
+$Cfg = @{ Fix = @(); ForensicsDone = $true }; $Auto = $false
+Invoke-Extras; if ($script:fixed) { throw 'extras: fixed without being in Fix' }
+$Cfg.Fix = @('TestX', 'TestY'); Invoke-Extras
+if ($script:fixed -ne 1) { throw "extras: expected only the found + named fix to run, got $($script:fixed)" }
+$Extras.Remove('TestX'); $Extras.Remove('TestY')
+$ff = Join-Path $env:TEMP 'cp-prefs-test.js'
+Set-Content $ff "user_pref(`"browser.safebrowsing.malware.enabled`", false);`nuser_pref(`"other.pref`", 1);" -NoNewline
+Set-FirefoxPrefs $ff; $t = Get-Content $ff -Raw; Remove-Item $ff
+if ($t -notmatch 'browser\.safebrowsing\.malware\.enabled", true\)' -or $t -match 'malware\.enabled", false' -or $t -notmatch 'other\.pref' -or $t -notmatch 'https_only_mode", true') { throw "firefox prefs not rewritten: $t" }
+$fd = Join-Path $env:TEMP 'cp-fq-solve'; New-Item -ItemType Directory -Force $fd | Out-Null
+Set-Content "$fd\r.txt" 'frperg zrffntr' -NoNewline; Set-Content "$fd\u.txt" 'secret%20message%21' -NoNewline; Set-Content "$fd\o.txt" 'x'
+if ((Get-AutoAnswer "Decode the rot13 message in $fd\r.txt") -ne 'secret message') { throw 'rot13' }
+if ((Get-AutoAnswer "Decode the URL-encoded text in $fd\u.txt") -ne 'secret message!') { throw 'url' }
+if (-not (Get-AutoAnswer "Who owns the file $fd\o.txt?")) { throw 'owner' }
+if (Get-AutoAnswer "What does $fd\r.txt say? Decode it.") { throw 'rot13 used without the question naming it' }
+Remove-Item $fd -Recurse -Force
+"extras: Fix gate, Firefox prefs, rot13 / url / owner answers ok"
+
 'ALL CHECKS PASSED'
 

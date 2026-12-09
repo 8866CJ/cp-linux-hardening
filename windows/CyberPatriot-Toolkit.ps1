@@ -1220,8 +1220,17 @@ function Get-AutoAnswer($Question) {
         $alg = ($matches[1] -replace '-', '').ToUpper()
         return (Get-FileHash -LiteralPath $path -Algorithm $alg).Hash.ToLower()
     }
-    if ($Question -match '(?i)\b(decode|encoded|base64|hex)\b') {
+    if ($Question -match '(?i)\bwho\s+(owns|is the owner)|\bowner of\b') {
+        return ((Get-Acl -LiteralPath $path).Owner -split '\\')[-1]
+    }
+    if ($Question -match '(?i)\b(decode|encoded|base64|hex|rot-?13|caesar|url)\b') {
         $s = (Get-Content -LiteralPath $path -Raw).Trim()
+        # rot13 always "decodes" to letters, so only when the question names it.
+        if ($Question -match '(?i)\b(rot-?13|caesar)\b') {
+            return (-join ($s.ToCharArray() | ForEach-Object { $n = [int]$_
+                if ($n -ge 65 -and $n -le 90) { [char](($n - 52) % 26 + 65) } elseif ($n -ge 97 -and $n -le 122) { [char](($n - 84) % 26 + 97) } else { $_ } })).Trim()
+        }
+        if ($s -match '%[0-9A-Fa-f]{2}') { $t = [Uri]::UnescapeDataString($s); if ($t -ne $s) { return $t.Trim() } }
         $printable = { param($x) $x -and $x -match '^[\x20-\x7E\r\n\t]+$' }
         $t = try { [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($s)) } catch { $null }
         if (& $printable $t) { return $t.Trim() }
@@ -1522,12 +1531,13 @@ function Use-CpConfig($Path) {
         RemoveSoftware = @(); RemoveFiles = @(); ScanRoots = @(); KeepPaths = @()
         WindowsUpdateMode = 4; InstallWindowsUpdates = $false; DisableOneDrive = $true
         QuarantineSensitiveInShares = $true; KeepPasswords = @(); ChangeAtLogon = @(); ForensicsAnswers = @{}
+        Fix = @(); RemoveRootCerts = @(); LegalNoticeText = ''
     }
     foreach ($k in @($c.Keys)) {
         if (-not $d.ContainsKey($k)) { Warn "config: unknown setting '$k' - check the spelling against cp-config.example.psd1" }
         $d[$k] = $c[$k]
     }
-    foreach ($k in 'Admins', 'Users', 'CriticalServices', 'RequiredApps', 'UpdateApps', 'KeepShares', 'RemoveSoftware', 'RemoveFiles', 'ScanRoots', 'KeepPaths', 'Shares') {
+    foreach ($k in 'Admins', 'Users', 'CriticalServices', 'RequiredApps', 'UpdateApps', 'KeepShares', 'RemoveSoftware', 'RemoveFiles', 'ScanRoots', 'KeepPaths', 'Shares', 'Fix', 'RemoveRootCerts') {
         $d[$k] = @($d[$k] | Where-Object { $_ })
     }
     if (-not $d.Groups) { $d.Groups = @{} }

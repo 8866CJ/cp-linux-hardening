@@ -41,3 +41,11 @@ Test each item on a Bluefire practice image once Bluefire can plant it (see Blue
 - [x] IIS: appcmd arguments PowerShell 5.1 mangled (-section: split at the colon, unquoted comma, vdir name).
 - [x] Final check / -Verify read IIS directory browsing and FTP anonymous logon the way the engine does.
 - [ ] DNS critical: zone transfers off, secure updates on AD zones - untested on a DNS image.
+
+## Extra findings (CP-Extras.ps1) - shown always, fixed only when named in Fix
+
+- [x] Privileged groups, password-not-required, Winlogon, AppInit, SilentProcessExit, portproxy, PowerShell profiles,
+      port-only firewall rules, root certificates, proxy, Firefox prefs, event log sizes, legal notice, Store games,
+      DC admins / users, DNS zones. Unit-tested (Fix gate, Firefox prefs); none run on a practice image yet.
+- [ ] Bluefire: plant some of these so they can be tested end to end (Winlogon, portproxy, proxy, privileged group).
+- [x] Forensics auto-answers: rot13 (only when the question names it), URL-encoded text, file owner.
