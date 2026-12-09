@@ -195,6 +195,7 @@ Step 'Prohibited software, unknown program folders, old versions' { Remove-BadSo
 Step 'Prohibited files (whole drive)' { Find-BadFiles }
 Step 'Files containing passwords or personal data' { Find-SensitiveFiles (@('C:\Users') + $sharePaths + @(Get-IisRoots)) (@('C:\Users') + $sharePaths) }
 Step 'Backdoors, autoruns, tasks, shares, hosts, listeners' { Invoke-Review }
+if ($global:DefenderScanPending) { Step 'Defender update + scan (new window, after the WMI cleanup)' { Start-DefenderScan } }
 Step 'Network adapters' { Set-NetworkAdapters $KeepBindings }
 if ($IisCritical) { Step 'IIS (critical): directory browsing off + hardening' { Set-IIS } }
 foreach ($sh in $Cfg.Shares) { Step "README share $($sh.Name)" { Set-ReadmeShare $sh } }

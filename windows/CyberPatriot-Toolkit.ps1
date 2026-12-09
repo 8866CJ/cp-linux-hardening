@@ -136,10 +136,23 @@ function Save-Desired { if ($Desired.Count) { $Desired | ConvertTo-Json -Depth 3
 function Read-Desired($Path) { $items = Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json; foreach ($x in $items) { $Desired.Add($x) } }
 # WMI can stop answering for a while (seen right after removing a WMI subscription: "The remote procedure call
 # failed"), and every CIM-based step after it then fails: network adapters, Defender, the final check, the scoring.
+function Start-DefenderScan {
+    Start-InNewWindow 'Defender update + scan' 'Update-MpSignature; Start-MpScan -ScanType QuickScan; Get-MpThreat | ForEach-Object { Warn "Threat: $($_.ThreatName)" }; Remove-MpThreat -ErrorAction SilentlyContinue; Ok "Defender scan done"'
+}
+# WMI answers in every area the run and the scoring engine use: the main namespace, the event subscriptions and
+# Defender's provider (Win32_OperatingSystem alone answered while the other two failed).
+function Test-WmiHealthy {
+    try {
+        $null = Get-CimInstance Win32_OperatingSystem -ErrorAction Stop
+        $null = @(Get-CimInstance -Namespace root/subscription -ClassName __EventFilter -ErrorAction Stop)
+        if (Get-Command Get-MpComputerStatus -ErrorAction SilentlyContinue) { $null = Get-MpComputerStatus -ErrorAction Stop }
+        $true
+    } catch { $false }
+}
 function Wait-Wmi {
     for ($i = 0; $i -lt 2; $i++) {
         for ($t = 0; $t -lt 12; $t++) {
-            if (Get-CimInstance Win32_OperatingSystem -ErrorAction SilentlyContinue) { if ($i -or $t) { Ok 'WMI answers again' }; return $true }
+            if (Test-WmiHealthy) { if ($i -or $t) { Ok 'WMI answers again' }; return $true }
             Start-Sleep 5
         }
         if ($i -eq 0) { Warn 'WMI is not answering - restarting the Windows Management Instrumentation service'; Restart-Service Winmgmt -Force -ErrorAction SilentlyContinue }
@@ -519,7 +532,9 @@ function Set-Protection {
             $h = @{ "Exclusion$($_.Type)" = $_.Value }; Remove-MpPreference @h; Ok "Removed Defender exclusion $($_.Value)"
         }
         if ($Auto) {
-            Start-InNewWindow 'Defender update + scan' 'Update-MpSignature; Start-MpScan -ScanType QuickScan; Get-MpThreat | ForEach-Object { Warn "Threat: $($_.ThreatName)" }; Remove-MpThreat -ErrorAction SilentlyContinue; Ok "Defender scan done"'
+            # Not now: running it while the backdoor review removes WMI subscriptions broke WMI ("Provider load
+            # failure", "The remote procedure call failed"). CP-Run.ps1 starts it after that review.
+            $global:DefenderScanPending = $true; Info 'Defender update + scan starts after the backdoor review'
         } else { Info 'Updating Defender signatures...'; Update-MpSignature -ErrorAction SilentlyContinue }
         if (-not $Auto -and (Ask 'Run a Defender quick scan now?')) {
             Start-MpScan -ScanType QuickScan; Ok 'Quick scan done'
