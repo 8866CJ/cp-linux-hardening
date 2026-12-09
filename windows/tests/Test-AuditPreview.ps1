@@ -8,7 +8,7 @@ $fns = 'Test-Suspect', 'Get-RunEntries', 'Test-SuspectRun', 'Test-SuspectTask', 
        'Test-Required', 'Test-RemoveListed', 'Get-IfeoDebuggers', 'Get-AccessibilityFakes', 'Get-Listeners', 'Get-Installed'
 $vars = 'SuspectCmd', 'TrustedExe', 'RunKeys', 'WmiDefault', 'MediaExt', 'ImageExt', 'SuspectName', 'SuspectExt', 'NotScanned',
         'ToolFilePattern', 'TextExt', 'SensitivePattern', 'SensitiveName', 'BadSoftware', 'GamePattern', 'RemoteToolPattern', 'Desired',
-        'RmmPattern', 'LaunchTrusted', 'ScriptExtRx', 'ServiceKeep', 'GoodServices', 'BadServices', 'CodeFiles', 'script:SigCache'
+        'RmmPattern', 'LaunchTrusted', 'ScriptExtRx', 'ServiceKeep', 'GoodServices', 'BadServices', 'CodeExt', 'script:SigCache'
 foreach ($a in $ast.EndBlock.Statements) {
     if ($a -is [System.Management.Automation.Language.AssignmentStatementAst] -and $a.Left.VariablePath.UserPath -in $vars) { . ([scriptblock]::Create($a.Extent.Text)) }
     if ($a -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $a.Name -in $fns) { . ([scriptblock]::Create($a.Extent.Text)) }
@@ -95,8 +95,8 @@ foreach ($g in 'Solitaire Collection', 'FreeCell', 'SteamLibrary', 'Minecraft', 
 foreach ($g in 'Microsoft Office', 'QuickBooks', 'Adobe Reader', 'OriginLab', 'Zoom', 'Notepad++', 'LibreOffice', '7-Zip', 'Sage 50', 'Python311', 'Steamship Billing') { if ($g -match $GamePattern) { throw "business software matched as a game: $g" } }
 $gt = Join-Path $env:SystemDrive\ 'cp-preview-test2'; Remove-Item $gt -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory "$gt\Shared", "$gt\Games\Chess" | Out-Null; Set-Content "$gt\Shared\readme.txt" 'x'; Set-Content "$gt\Games\Chess\chess.exe" 'x'
-if (@(Get-ChildItem $gt\Shared -Recurse -File -Force -Include $CodeFiles).Count) { throw 'folder without exe/script counted as a program' }
-if (-not @(Get-ChildItem $gt\Games -Recurse -File -Force -Include $CodeFiles).Count) { throw 'game folder with an exe not seen' }
+if (@(Get-ChildItem $gt\Shared -Recurse -File -Force | Where-Object { $_.Extension -in $CodeExt }).Count) { throw 'folder without exe/script counted as a program' }
+if (-not @(Get-ChildItem $gt\Games -Recurse -File -Force | Where-Object { $_.Extension -in $CodeExt }).Count) { throw 'game folder with an exe not seen' }
 Remove-Item $gt -Recurse -Force
 "games: pattern ok, folders without executables are skipped"
 "this PC: IFEO debuggers: $(@(Get-IfeoDebuggers).Count)   replaced accessibility tools: $(@(Get-AccessibilityFakes).Count)   listeners running a script: $(@(Get-Listeners 1 0 | Where-Object { $_.Scripts.Count }).Count)"

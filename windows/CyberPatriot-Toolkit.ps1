@@ -1507,7 +1507,7 @@ function Set-ReadmeGroups {
 # 22. Programs that are on disk but not "installed" (portable tools, planted games)
 #     The installed-programs list misses these: Minesweeper sat in C:\Program Files\Minesweeper, HFS in C:\HFS.
 # ==============================================================================
-$CodeFiles = '*.exe', '*.com', '*.bat', '*.cmd', '*.ps1', '*.vbs', '*.js', '*.wsf', '*.jar', '*.msi', '*.lnk'
+$CodeExt = '.exe', '.com', '.bat', '.cmd', '.ps1', '.vbs', '.js', '.wsf', '.jar', '.msi', '.lnk'
 # Folder or exe names of games. Word boundaries keep it off business software (no bare "origin", "hearts" or "snake").
 $GamePattern = 'minesweeper|solitaire|freecell|pinball|mahjong|\bchess|\bcheckers\b|backgammon|sudoku|tetris|pac-?man|\bdoom\b|\bquake\b|freeciv|\bgames?\b|' +
     '\bsteam(apps|library)?\b|epic ?games|\bitch(\.io)?\b|gog ?galaxy|battle\.net|riot ?games|valorant|league of legends|fortnite|minecraft|roblox|' +
@@ -1537,7 +1537,7 @@ function Find-UnknownPrograms {
         $n = [regex]::Escape($d.Name)
         if ($names | Where-Object { $_ -match $n }) { continue }                                              # folder named after an installed program / its publisher
         if (Test-Required $d.Name) { continue }
-        $code = @(Get-ChildItem -LiteralPath $full -Recurse -File -Force -Include $CodeFiles -ErrorAction SilentlyContinue | Select-Object -First 60)
+        $code = @(Get-ChildItem -LiteralPath $full -Recurse -File -Force -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in $CodeExt } | Select-Object -First 60)
         if (-not $code) { continue }   # no program or script in it at all (an empty C:\Shared after its share was removed): nothing to decide
         $d | Add-Member NoteProperty Exes @($code | Where-Object { $_.Extension -eq '.exe' } | Select-Object -First 30) -PassThru
     }
