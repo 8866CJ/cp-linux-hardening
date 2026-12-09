@@ -1945,13 +1945,13 @@ function Set-FtpSecurity {
     sc.exe config ftpsvc start= auto | Out-Null; Start-Service ftpsvc -ErrorAction SilentlyContinue
     if ((Get-Service ftpsvc -ErrorAction SilentlyContinue).Status -eq 'Running') { Ok 'FTP service (ftpsvc) automatic and running' } else { Warn 'ftpsvc is not running - check services.msc' }
     Enable-NetFirewallRule -DisplayGroup 'FTP Server' -ErrorAction SilentlyContinue
-    Invoke-AppCmd 'FTP site defaults: anonymous logon off' set config -section:system.applicationHost/sites '/siteDefaults.ftpServer.security.authentication.anonymousAuthentication.enabled:false' /commit:apphost
+    Invoke-AppCmd 'FTP site defaults: anonymous logon off' set config /section:system.applicationHost/sites '/siteDefaults.ftpServer.security.authentication.anonymousAuthentication.enabled:false' /commit:apphost
     $sites = @(& $AppCmd list site | ForEach-Object { if ($_ -match '^SITE "([^"]+)".*bindings:[^)]*\bftp/') { $matches[1] } })
     if (-not $sites) { Info 'No FTP site found in IIS' }
     foreach ($s in $sites) {
-        Invoke-AppCmd "FTP site '$s': anonymous logon off" set config -section:system.applicationHost/sites "/[name='$s'].ftpServer.security.authentication.anonymousAuthentication.enabled:false" /commit:apphost
-        Invoke-AppCmd "FTP site '$s': basic (named account) logon on" set config -section:system.applicationHost/sites "/[name='$s'].ftpServer.security.authentication.basicAuthentication.enabled:true" /commit:apphost
-        Info "FTP site '$s' authorization rules: $((& $AppCmd list config "$s" -section:system.ftpServer/security/authorization) -join ' ')"
+        Invoke-AppCmd "FTP site '$s': anonymous logon off" set config /section:system.applicationHost/sites "/[name='$s'].ftpServer.security.authentication.anonymousAuthentication.enabled:false" /commit:apphost
+        Invoke-AppCmd "FTP site '$s': basic (named account) logon on" set config /section:system.applicationHost/sites "/[name='$s'].ftpServer.security.authentication.basicAuthentication.enabled:true" /commit:apphost
+        Info "FTP site '$s' authorization rules: $((& $AppCmd list config "$s" /section:system.ftpServer/security/authorization) -join ' ')"
     }
 }
 
@@ -1984,7 +1984,7 @@ function Set-IIS {
 
     Head 'Sites'
     & $AppCmd list site | ForEach-Object { Say "  $_" }
-    $vdirs = @(& $AppCmd list vdir /text:name | ForEach-Object { $_.TrimEnd('/') })
+    $vdirs = @(& $AppCmd list vdir | ForEach-Object { if ($_ -match '^VDIR "([^"]+)"') { $matches[1].TrimEnd('/') } })
     $roots = Get-IisRoots
     $webConfigs = @(Get-ChildItem $roots -Recurse -Filter web.config -Force -ErrorAction SilentlyContinue)
 
@@ -1997,7 +1997,7 @@ function Set-IIS {
     Invoke-AppCmd 'Request filtering: double escaping blocked' set config /section:system.webServer/security/requestFiltering /allowDoubleEscaping:false
     Invoke-AppCmd 'Detailed errors only for local requests' set config /section:system.webServer/httpErrors /errorMode:DetailedLocalOnly
     Invoke-AppCmd 'IIS logging on' set config /section:system.webServer/httpLogging /dontLog:false
-    Invoke-AppCmd 'Handlers: Read + Script only (no Write/Execute)' set config /section:system.webServer/handlers /accessPolicy:Read,Script
+    Invoke-AppCmd 'Handlers: Read + Script only (no Write/Execute)' set config /section:system.webServer/handlers '/accessPolicy:Read,Script'   # quoted: PowerShell splits an unquoted comma into two arguments
     Invoke-AppCmd 'ASP.NET debug compilation off' set config /commit:WEBROOT /section:system.web/compilation /debug:false
     Invoke-AppCmd 'ASP.NET trace off' set config /commit:WEBROOT /section:system.web/trace /enabled:false
     # ASP.NET's own error pages are a separate setting from IIS httpErrors: mode="Off" shows stack traces to everyone.
