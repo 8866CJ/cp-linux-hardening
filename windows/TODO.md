@@ -24,3 +24,12 @@ Test each item on a Bluefire practice image once Bluefire can plant it (see Blue
 
 - [x] `C:\Shared` reported as "not an installed program" after its share is removed (an empty folder, no exe):
       skip folders with no executables, or the parent folders of removed shares.
+
+## Speed
+
+- [x] System32 renamed-tool scan no longer waits for the Windows features window (waits and rechecks only when
+      something is flagged). Main run 6:10 -> 4:02.
+- [ ] Cut the slow sections the `[t]` lines point at. Server 2022 run: backdoor review 92 s, firewall/Defender/auditing
+      59 s, users 30 s. Read-only queries measured under 10 s in total, so the time is in writes and the listener
+      snapshots (3 x 8 s). Only cut what keeps every check.
+- [ ] Forensics-Report: list IFEO debuggers too (the run removed one on Magnify.exe the report did not show).

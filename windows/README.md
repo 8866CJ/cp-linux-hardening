@@ -4,7 +4,7 @@ For Windows 10/11 and Windows Server 2016+. Native PowerShell 5.1, nothing to in
 
 These are a teammate's scripts (`CyberPatriot-Toolkit.ps1` and two per-round scripts), reworked so they are driven by a README config the same way the Linux scripts are, with fixes for everything the Round 2 Windows 11 and Server 2022 runs missed.
 
-**Test status:** run end to end on a Windows 11 Pro practice image (Bluefire `windows11-tax-hard`, 2026-12-08): 47 of 47 scored issues fixed, no penalties caused by the run, all 4 forensics questions answered (two of them worked out by the run itself). Not yet run on Windows Server 2022 in this version. `tests\Test-AuditPreview.ps1` checks the audit preview without admin rights.
+**Test status:** blind end-to-end rounds on Bluefire practice images, 2026-12-08: Windows 11 Pro `windows11-tax-hard` 209/209 and Windows Server 2022 `winserver2022-files-hard` 218/218, no penalties caused by the run, all forensics questions answered (the decode and hash questions worked out by the run itself). The main run takes about 4 minutes; every step and section over a few seconds logs its time as a `[t]` line in the run log. `tests\Test-AuditPreview.ps1` checks the audit preview and the forensics answer writer without admin rights.
 
 ## Files
 
@@ -19,11 +19,11 @@ These are a teammate's scripts (`CyberPatriot-Toolkit.ps1` and two per-round scr
 
 1. Take a VM snapshot (practice). Read the README and every Forensics Question.
 2. Copy `cp-config.example.psd1` to `cp-config.psd1` and fill it in (table below).
-3. Check, changing nothing. Besides accounts, services and shares, the audit lists every installed program with a verdict (KEEP = the README requires it, REMOVE = would be uninstalled, UNKNOWN = decide by hand) and every autorun, scheduled task, backdoor service, IFEO debugger, replaced accessibility tool (sethc, utilman, ...), script-running listener, WMI subscription and file the run would remove (whole-drive scan, a few minutes): check those against the forensics questions first. Autoruns, tasks and services that run a script file (.cmd .bat .ps1 .vbs .js .wsf) from outside Windows and Program Files count as backdoors even though cmd.exe or powershell.exe themselves are fine; the run deletes them, quarantines the script, and restores a replaced sethc/utilman with `sfc /scanfile` (only once ForensicsDone is set).
+3. Check, changing nothing (optional once you trust the config: `Forensics-Report.ps1` already lists the users, shares, tasks, autoruns, WMI subscriptions, services, listeners and recent files the run acts on). Besides accounts, services and shares, the audit lists every installed program with a verdict (KEEP = the README requires it, REMOVE = would be uninstalled, UNKNOWN = decide by hand) and every autorun, scheduled task, backdoor service, IFEO debugger, replaced accessibility tool (sethc, utilman, ...), script-running listener, WMI subscription and file the run would remove (whole-drive scan, a few minutes): check those against the forensics questions first. Autoruns, tasks and services that run a script file (.cmd .bat .ps1 .vbs .js .wsf) from outside Windows and Program Files count as backdoors even though cmd.exe or powershell.exe themselves are fine; the run deletes them, quarantines the script, and restores a replaced sethc/utilman with `sfc /scanfile` (only once ForensicsDone is set).
    ```powershell
    powershell -ExecutionPolicy Bypass -File .\CP-Run.ps1 -Audit
    ```
-4. Answer the forensics questions. Set `ForensicsDone = $true` in the config.
+4. Answer the forensics questions (or put them in `ForensicsAnswers`; questions that only need a file hash or a decode are worked out by the run). Only blank or `<Type Answer Here>` ANSWER lines are written: an example answer in the file is left alone and never solved instead of the real question. Several ANSWER lines take an array: `3 = @('flint', 'mallory')`. Set `ForensicsDone = $true` in the config.
 5. Run:
    ```powershell
    powershell -ExecutionPolicy Bypass -File .\CP-Run.ps1
