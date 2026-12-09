@@ -15,6 +15,18 @@ These are a teammate's scripts (`CyberPatriot-Toolkit.ps1` and two per-round scr
 | `cp-config.example.psd1` | Template. Copy to `cp-config.psd1` and fill in from the README. |
 | `configs/` | Filled-in examples for the two CP19 Round 2 images. |
 
+## Fast round (two pastes)
+
+1. On the image, in an admin PowerShell: download this branch as a zip, expand it on the Desktop, and run `Forensics-Report.ps1` from the `windows` folder.
+2. Build `cp-config.psd1` from the README and the report (the `cp-config-windows` Claude skill does this), with the forensics answers in `ForensicsAnswers` and `ForensicsDone = $true`.
+3. One paste writes the config and runs everything:
+   ```powershell
+   [IO.File]::WriteAllBytes("$PWD\cp-config.psd1",[Convert]::FromBase64String('<base64 of the config>')); powershell -ExecutionPolicy Bypass -File .\CP-Run.ps1 -ForensicsDone
+   ```
+4. Read `CP-Errors-<time>.txt`; points missing: `.\CP-Run.ps1 -Verify`.
+
+About 11 minutes from README to full score on the practice images. `-Audit` (below) is the slower, safer path when the config is uncertain.
+
 ## Extra findings (opt-in fixes)
 
 `CP-Extras.ps1` checks 16 more things a CyberPatriot image can plant: privileged groups, Winlogon/AppInit/SilentProcessExit hijacks, netsh portproxy, PowerShell profiles, port-only firewall rules, rogue root certificates, proxy settings, Firefox prefs, event log sizes, legal notice, Store games, domain controller admins/users and DNS zone transfers. Forensics-Report's system summary and `-Audit` always show what it finds; the run fixes one only when its name is in the config's `Fix` list (see `cp-config.example.psd1`). Anything found but not in `Fix` is listed in the error report.
