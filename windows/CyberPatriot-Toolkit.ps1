@@ -132,6 +132,8 @@ function Test-Desired {
     if ($bad) { Warn "$bad setting(s) not in place - run the fix commands above" } else { Ok "Checked: all $($seen.Count) settings this run made are still in place" }
 }
 function Save-Desired { if ($Desired.Count) { $Desired | ConvertTo-Json -Depth 3 | Set-Content (Join-Path $Here 'cp-desired.json') } }
+# PowerShell 5.1's ConvertFrom-Json returns a JSON list as ONE object: foreach unpacks it (piping does not).
+function Read-Desired($Path) { $items = Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json; foreach ($x in $items) { $Desired.Add($x) } }
 # WMI can stop answering for a while (seen right after removing a WMI subscription: "The remote procedure call
 # failed"), and every CIM-based step after it then fails: network adapters, Defender, the final check, the scoring.
 function Wait-Wmi {

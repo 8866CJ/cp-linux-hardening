@@ -75,7 +75,7 @@ if ($choice -eq '3') { Head 'Forensics answers'; Set-ForensicsAnswers; Read-Host
 # -Verify: read-only. Points missing or a score that dropped: what the last run set and is no longer in place, with fixes.
 if ($Verify) {
     $j = Join-Path $PSScriptRoot 'cp-desired.json'
-    if (Test-Path $j) { @(Get-Content $j -Raw | ConvertFrom-Json) | ForEach-Object { $Desired.Add($_) } } else { Warn 'No cp-desired.json: run CP-Run.ps1 first. Only the general checks follow.' }
+    if (Test-Path $j) { Read-Desired $j } else { Warn 'No cp-desired.json: run CP-Run.ps1 first. Only the general checks follow.' }
     Say "`n  VERIFY - nothing is changed   ($($Desired.Count) settings from the last run)" White
     Head 'Final check'; Invoke-FinalCheck
     Read-Host "`n  Press Enter to close" | Out-Null; exit

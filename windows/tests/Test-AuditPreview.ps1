@@ -3,7 +3,7 @@
 param([string]$Toolkit = (Join-Path (Split-Path $PSScriptRoot) 'CyberPatriot-Toolkit.ps1'))
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($Toolkit, [ref]$null, [ref]$null)
 $fns = 'Test-Suspect', 'Get-RunEntries', 'Test-SuspectRun', 'Test-SuspectTask', 'Get-StartupItems', 'Get-WmiPersistence',
-       'Get-BadFileHits', 'Test-AutoDeleteFile', 'Test-KeptPath', 'Get-SensitiveHits', 'Test-AutoQuarantineSensitive', 'Set-Reg', 'Test-Desired',
+       'Get-BadFileHits', 'Test-AutoDeleteFile', 'Test-KeptPath', 'Get-SensitiveHits', 'Test-AutoQuarantineSensitive', 'Set-Reg', 'Test-Desired', 'Save-Desired', 'Read-Desired',
        'Get-LaunchPaths', 'Test-ScriptLauncher', 'Get-FileTrust', 'Get-ServiceExe', 'Test-SuspectService', 'Get-SuspectServices', 'Get-ProgramVerdict',
        'Test-Required', 'Test-RemoveListed', 'Get-IfeoDebuggers', 'Get-AccessibilityFakes', 'Get-Listeners', 'Get-Installed'
 $vars = 'SuspectCmd', 'TrustedExe', 'RunKeys', 'WmiDefault', 'MediaExt', 'ImageExt', 'SuspectName', 'SuspectExt', 'NotScanned',
@@ -109,6 +109,14 @@ if ($script:warned) { throw "fresh setting reported as not set: $script:warned" 
 Set-ItemProperty $k Probe 0
 $script:warned = @(); Test-Desired
 if (-not ($script:warned -match 'NOT SET: test value .*fix: ')) { throw "reverted setting not reported: $script:warned" }
+# -Verify reloads the saved list: every entry must come back as its own setting (PS 5.1 ConvertFrom-Json quirk).
+$Here = Join-Path $env:TEMP 'cp-desired-test'; New-Item -ItemType Directory -Force $Here | Out-Null
+$Desired.Add([pscustomobject]@{ Kind = 'svc'; Name = 'cp-no-such-service' })
+$n = $Desired.Count; Save-Desired; $Desired.Clear(); Read-Desired (Join-Path $Here 'cp-desired.json')
+if ($Desired.Count -ne $n -or $Desired[0].Name -ne 'Probe' -or $Desired[-1].Kind -ne 'svc') { throw "saved settings did not reload one by one: $($Desired.Count) of $n" }
+$script:warned = @(); Test-Desired
+if (-not ($script:warned -match 'NOT SET: test value .*fix: ')) { throw "reloaded settings not re-checked: $script:warned" }
+Remove-Item $Here -Recurse -Force
 Remove-Item $k -Recurse -Force
 "verify: a reverted setting is reported with its fix command"
 'ALL CHECKS PASSED'
