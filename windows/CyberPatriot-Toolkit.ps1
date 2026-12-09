@@ -2119,9 +2119,13 @@ function Invoke-FinalCheck {
     $off = @(Get-NetFirewallProfile | Where-Object { -not $_.Enabled })
     if ($off) { Warn "Firewall is OFF for: $($off.Name -join ', ')" } else { Ok 'Checked: firewall on for all profiles' }
     if (Get-Command Get-MpComputerStatus -ErrorAction SilentlyContinue) {
-        $mp = Get-MpComputerStatus -ErrorAction SilentlyContinue
-        if ($mp -and $mp.RealTimeProtectionEnabled) { Ok 'Checked: Defender real-time protection on' } else { Warn 'Defender real-time protection is NOT on' }
-        $left = @((Get-MpPreference).ExclusionExtension) + @((Get-MpPreference).ExclusionPath) + @((Get-MpPreference).ExclusionProcess) | Where-Object { $_ -and $_ -notmatch 'CyberPatriot|Bluefire' }
+        # Defender answers 0x800106ba while its own update/scan window is busy: give it up to a minute before warning.
+        for ($t = 0; $t -lt 12; $t++) {
+            $mp = Get-MpComputerStatus -ErrorAction SilentlyContinue; $pref = Get-MpPreference -ErrorAction SilentlyContinue
+            if ($mp.RealTimeProtectionEnabled -and $pref) { break }; Start-Sleep 5
+        }
+        if ($mp -and $mp.RealTimeProtectionEnabled) { Ok 'Checked: Defender real-time protection on' } else { Warn 'Defender real-time protection is NOT on   fix: Set-MpPreference -DisableRealtimeMonitoring $false' }
+        $left = @($pref.ExclusionExtension) + @($pref.ExclusionPath) + @($pref.ExclusionProcess) | Where-Object { $_ -and $_ -notmatch 'CyberPatriot|Bluefire' }
         if ($left) { Warn "Defender exclusions still present: $($left -join ', ') (set by policy? check gpedit.msc > Microsoft Defender Antivirus > Exclusions)" }
     }
     foreach ($s in $GoodServices) {
