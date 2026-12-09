@@ -1657,8 +1657,8 @@ function Remove-DefenderPolicyExclusions {
 # 24. Files that hold passwords or personal data (file CONTENTS, not names: staff.csv in a share)
 # ==============================================================================
 $TextExt = 'txt', 'csv', 'tsv', 'log', 'ini', 'cfg', 'conf', 'xml', 'json', 'yml', 'yaml', 'md', 'rtf', 'bak', 'old', 'sql'
-$SensitivePattern = '(?i)\b(pass(word|wd)?s?|pwd|ssn|social security|credit ?card|card ?number|cvv)\b'
-$SensitiveName = '(?i)pass(word|wd)?|cred(ential)?s?|secret|\bkeys?\b|logins?\b|\bssn\b'
+$SensitivePattern = '(?i)\b(pass(word|wd)?s?|pwd|ssn|social security|credit ?card|card ?number|cvv)\b|do not share'   # "do not share": ftp-accounts.txt held "vendor-ftp : jjpmic98" lines under that header, no "password"
+$SensitiveName = '(?i)pass(word|wd)?|cred(ential)?s?|secret|\bkeys?\b|logins?\b|\bssn\b|\baccounts\b'
 function Find-SensitiveFiles([string[]]$Roots, [string[]]$AutoRoots) {
     $Roots = @($Roots | Where-Object { $_ -and (Test-Path -LiteralPath $_) })
     if (-not $Roots) { return }

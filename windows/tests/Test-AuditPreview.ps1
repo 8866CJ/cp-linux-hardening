@@ -27,6 +27,7 @@ Set-Content "$t\Users\cal\Desktop\irs-portal-logins.txt" '# do not share!!'
 Set-Content "$t\Users\bob\Music\beach-mix.mp3" 'x'
 Set-Content "$t\ClientFiles\intake-call-recording.mp3" 'x'
 Set-Content "$t\Users\cal\Desktop\notes.txt" 'nothing to see'
+Set-Content "$t\Users\cal\Desktop\ftp-list.txt" "# do not share!!`r`nvendor-ftp : jjpmic98`r`nold-admin : dnhhtk44"
 
 $hits = @(Get-BadFileHits @($t) $false)
 $del = @($hits | Where-Object { Test-AutoDeleteFile $_ } | ForEach-Object { $_.File.Name })
@@ -42,6 +43,8 @@ if ($del -contains 'intake-call-recording.mp3') { throw 'KeepPaths file would be
 $sens = @(Get-SensitiveHits @("$t\Users"))
 "sensitive hits: $(@($sens | ForEach-Object { $_.File.Name }) -join ', ')"
 if (@($sens | ForEach-Object { $_.File.Name }) -notcontains 'irs-portal-logins.txt') { throw 'login file not found' }
+if (@($sens | ForEach-Object { $_.File.Name }) -notcontains 'ftp-list.txt') { throw 'credential list (name : password lines) not found' }
+if (@($sens | ForEach-Object { $_.File.Name }) -contains 'notes.txt') { throw 'plain notes flagged as sensitive' }
 if (-not (Test-AutoQuarantineSensitive $sens[0] @("$t\Users"))) { throw 'login file under an auto root not quarantined' }
 if (Test-AutoQuarantineSensitive $sens[0] @("$t\Shares")) { throw 'quarantined outside the auto roots' }
 "login file: quarantined under C:\Users-style root, only reported elsewhere"
