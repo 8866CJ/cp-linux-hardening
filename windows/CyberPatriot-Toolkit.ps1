@@ -1939,6 +1939,22 @@ function Invoke-AppCmd($Label) {
     if ($LASTEXITCODE -eq 0) { Ok $Label } else { Warn "$Label : $out" }
 }
 
+# FTP the README needs: keep it running, but only named accounts may log on (anonymous off, basic on), on every FTP site.
+function Set-FtpSecurity {
+    if (-not (Test-Path $AppCmd)) { Warn 'FTP is critical but IIS (appcmd.exe) is missing'; return }
+    sc.exe config ftpsvc start= auto | Out-Null; Start-Service ftpsvc -ErrorAction SilentlyContinue
+    if ((Get-Service ftpsvc -ErrorAction SilentlyContinue).Status -eq 'Running') { Ok 'FTP service (ftpsvc) automatic and running' } else { Warn 'ftpsvc is not running - check services.msc' }
+    Enable-NetFirewallRule -DisplayGroup 'FTP Server' -ErrorAction SilentlyContinue
+    Invoke-AppCmd 'FTP site defaults: anonymous logon off' set config -section:system.applicationHost/sites '/siteDefaults.ftpServer.security.authentication.anonymousAuthentication.enabled:false' /commit:apphost
+    $sites = @(& $AppCmd list site | ForEach-Object { if ($_ -match '^SITE "([^"]+)".*bindings:[^)]*\bftp/') { $matches[1] } })
+    if (-not $sites) { Info 'No FTP site found in IIS' }
+    foreach ($s in $sites) {
+        Invoke-AppCmd "FTP site '$s': anonymous logon off" set config -section:system.applicationHost/sites "/[name='$s'].ftpServer.security.authentication.anonymousAuthentication.enabled:false" /commit:apphost
+        Invoke-AppCmd "FTP site '$s': basic (named account) logon on" set config -section:system.applicationHost/sites "/[name='$s'].ftpServer.security.authentication.basicAuthentication.enabled:true" /commit:apphost
+        Info "FTP site '$s' authorization rules: $((& $AppCmd list config "$s" -section:system.ftpServer/security/authorization) -join ' ')"
+    }
+}
+
 # Lists Allow ACEs that give a non-admin principal write/delete/permission rights on a folder.
 function Show-NonAdminWrite($Path) {
     $okSids = 'S-1-5-18', 'S-1-5-32-544', 'S-1-3-0', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'   # SYSTEM, Admins, CREATOR OWNER, TrustedInstaller
