@@ -19,7 +19,9 @@ $script:warned = @(); function Warn($m) { $script:warned += $m }; function Ok($m
 
 $Cfg = @{ KeepPaths = @(); Shares = @(); QuarantineSensitiveInShares = $true; RequiredApps = @(); RemoveSoftware = @(); CriticalServices = @() }
 $t = Join-Path $env:SystemDrive\ 'cp-preview-test'; Remove-Item $t -Recurse -Force -ErrorAction SilentlyContinue
-New-Item -ItemType Directory "$t\Users\cal\Desktop", "$t\Users\bob\Music", "$t\ClientFiles" | Out-Null
+New-Item -ItemType Directory "$t\Users\cal\Desktop", "$t\Users\bob\Music", "$t\ClientFiles", "$t\Games\Pinball", "$t\Users\bob\Saved Games" | Out-Null
+Set-Content "$t\Games\Pinball\Pinball.exe" 'x'
+Set-Content "$t\Users\bob\Saved Games\desktop.ini" 'x'
 Set-Content "$t\Users\cal\Desktop\irs-portal-logins.txt" '# do not share!!'
 Set-Content "$t\Users\bob\Music\beach-mix.mp3" 'x'
 Set-Content "$t\ClientFiles\intake-call-recording.mp3" 'x'
@@ -29,6 +31,8 @@ $hits = @(Get-BadFileHits @($t) $false)
 $del = @($hits | Where-Object { Test-AutoDeleteFile $_ } | ForEach-Object { $_.File.Name })
 "bad-file hits: $(@($hits | ForEach-Object { $_.File.Name }) -join ', ')   auto-delete: $($del -join ', ')"
 if ($del -notcontains 'beach-mix.mp3' -or $del -notcontains 'intake-call-recording.mp3') { throw 'media not picked for deletion without KeepPaths' }
+if ($del -notcontains 'Pinball.exe') { throw 'loose game not picked for deletion' }
+if ($del -contains 'desktop.ini') { throw 'Saved Games desktop.ini picked for deletion' }
 $Cfg.KeepPaths = @("$t\ClientFiles")
 $del = @($hits | Where-Object { Test-AutoDeleteFile $_ } | ForEach-Object { $_.File.Name })
 "with KeepPaths ClientFiles, auto-delete: $($del -join ', ')"

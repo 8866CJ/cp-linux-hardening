@@ -800,13 +800,15 @@ function Get-BadFileHits([string[]]$Roots, [bool]$Images) {
         ForEach-Object {
             $e = $_.Extension.TrimStart('.').ToLower()
             $why = if ($e -in $MediaExt) { 'media' } elseif ($Images -and $e -in $ImageExt) { 'image' }
-                   elseif ($_.BaseName -match $SuspectName) { 'name' } elseif ($e -in $SuspectExt) { 'type' }
+                   elseif ($_.BaseName -match $SuspectName) { 'name' }
+                   elseif ($e -in 'exe', 'msi', 'zip', '7z', 'rar', 'lnk' -and $_.FullName -match $GamePattern) { 'game' }   # loose games, e.g. C:\Games\Pinball\Pinball.exe
+                   elseif ($e -in $SuspectExt) { 'type' }
             if ($why) { [pscustomobject]@{ Why = $why; File = $_ } }
         } | Sort-Object Why
 }
 # What the automatic run deletes on its own: media and hacking-tool files outside AppData and the README's kept paths.
 function Test-AutoDeleteFile($h) {
-    $h.File.FullName -notmatch '\\AppData\\' -and -not (Test-KeptPath $h.File.FullName) -and ($h.Why -eq 'media' -or $h.File.Name -match $ToolFilePattern)
+    $h.File.FullName -notmatch '\\AppData\\' -and -not (Test-KeptPath $h.File.FullName) -and ($h.Why -in 'media', 'game' -or $h.File.Name -match $ToolFilePattern)
 }
 function Find-BadFiles([string[]]$Roots) {
     if (-not $Roots) { $r = if (-not $Auto) { Read-Host '  Folder to scan [Enter = whole drive except Windows and Program Files]' }; $Roots = if ($r) { $r } else { Get-ScanRoots } }
