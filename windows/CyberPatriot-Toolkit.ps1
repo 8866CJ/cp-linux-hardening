@@ -27,7 +27,13 @@ function Say($m, $c = 'Gray') { Write-Host $m -ForegroundColor $c }
 function Ok($m)   { Say "  [+] $m" Green;  Add-Content $Log "[+] $m" }
 function Warn($m) { Say "  [!] $m" Yellow; Add-Content $Log "[!] $m" }
 function Info($m) { Say "  [*] $m" Cyan }
-function Head($m) { Say "`n  --- $m ---" Magenta }
+$script:HeadName = $null; $script:HeadSw = [Diagnostics.Stopwatch]::StartNew()
+function Head($m) {
+    # Sections over 3 s log their time ([t] lines in the run log) so slow spots show up.
+    if ($script:HeadName -and $script:HeadSw.Elapsed.TotalSeconds -ge 3 -and $Log) { Add-Content $Log ("[t]   {0}: {1:N0}s" -f $script:HeadName, $script:HeadSw.Elapsed.TotalSeconds) -ErrorAction SilentlyContinue }
+    $script:HeadName = $m; $script:HeadSw.Restart()
+    Say "`n  --- $m ---" Magenta
+}
 # Auto mode (set by the round scripts): every prompt takes the default given at its call site, no human input.
 $Auto = $false
 function Ask($q, $AutoAnswer = $false) {
