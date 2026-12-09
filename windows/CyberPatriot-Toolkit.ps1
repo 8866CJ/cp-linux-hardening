@@ -1542,6 +1542,14 @@ function Remove-Backdoor($Path) {
 }
 
 function Find-RenamedTools {
+    # The Windows features window removes Telnet/TFTP while the run goes on; a file caught mid-removal reads as
+    # unsigned with no version info (telnet.exe on the first Windows 11 run). Let that window finish first.
+    if ($Auto -and $ErrorReport) {
+        $end = (Get-Date).AddMinutes(5)
+        while ((Get-Date) -lt $end -and -not (Select-String -LiteralPath $ErrorReport -Pattern '^===== Windows features' -Quiet -ErrorAction SilentlyContinue)) {
+            Info 'Waiting for the Windows features window to finish before reading System32...'; Start-Sleep 10
+        }
+    }
     Info 'Checking every .exe in Windows, System32 and SysWOW64 (takes a minute)...'
     $listening = @(Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | ForEach-Object { (Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue).Path } | Where-Object { $_ })
     $sus = foreach ($f in Get-ChildItem "$env:windir\System32\*.exe", "$env:windir\SysWOW64\*.exe", "$env:windir\*.exe" -Force -ErrorAction SilentlyContinue) {
