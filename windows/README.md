@@ -4,7 +4,7 @@ For Windows 10/11 and Windows Server 2016+. Native PowerShell 5.1, nothing to in
 
 These are a teammate's scripts (`CyberPatriot-Toolkit.ps1` and two per-round scripts), reworked so they are driven by a README config the same way the Linux scripts are, with fixes for everything the Round 2 Windows 11 and Server 2022 runs missed.
 
-**Test status: none of this version has been run on Windows.** It was written on a Linux machine with no PowerShell available, so it has not even been through PowerShell's own parser. The only checks done are bracket balance and a read-through. Expect a typo-level error or two on the first run: start with `-Audit` on a snapshotted practice image, and send back the red error text.
+**Test status:** run end to end on a Windows 11 Pro practice image (Bluefire `windows11-tax-hard`, 2026-12-08): 47 of 47 scored issues fixed, no penalties caused by the run, all 4 forensics questions answered (two of them worked out by the run itself). Not yet run on Windows Server 2022 in this version. `tests\Test-AuditPreview.ps1` checks the audit preview without admin rights.
 
 ## Files
 
@@ -19,7 +19,7 @@ These are a teammate's scripts (`CyberPatriot-Toolkit.ps1` and two per-round scr
 
 1. Take a VM snapshot (practice). Read the README and every Forensics Question.
 2. Copy `cp-config.example.psd1` to `cp-config.psd1` and fill it in (table below).
-3. Check, changing nothing:
+3. Check, changing nothing. Besides accounts, services and shares, the audit lists every autorun, scheduled task, WMI subscription and file the run would remove (whole-drive scan, a few minutes): check those against the forensics questions first.
    ```powershell
    powershell -ExecutionPolicy Bypass -File .\CP-Run.ps1 -Audit
    ```
@@ -28,7 +28,7 @@ These are a teammate's scripts (`CyberPatriot-Toolkit.ps1` and two per-round scr
    ```powershell
    powershell -ExecutionPolicy Bypass -File .\CP-Run.ps1
    ```
-6. Read `CP-Errors-<time>.txt` on the Desktop. Every `[!]` line is something a person has to decide.
+6. Read `CP-Errors-<time>.txt` on the Desktop. Every `[!]` line is something a person has to decide. The "removed / quarantined this run" list under it shows what was already dealt with: a file warned about above may be in it (and in `C:\cp-quarantine`).
 7. Click through any uninstaller windows, reboot, wait two minutes, read the scoring report.
 8. Use `CyberPatriot-Toolkit.ps1` (menu) for anything left. Menu option `C` loads the same config.
 

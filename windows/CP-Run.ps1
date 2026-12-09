@@ -101,6 +101,25 @@ if ($Audit) {
     foreach ($n in $BadServices.Keys) { $s = Get-Service $n -ErrorAction SilentlyContinue; if ($s -and -not ($s.Status -eq 'Stopped' -and $s.StartType -eq 'Disabled')) { Warn "Would be disabled: $n ($($BadServices[$n])) - now $($s.Status)/$($s.StartType)" } }
     Head 'Shares'
     Get-SmbShare | Where-Object { $_.Name -notmatch $KeepShares } | ForEach-Object { Warn "Would be removed: share $($_.Name) -> $($_.Path)" }
+    # Same decisions as the run (shared functions in the toolkit). Forensics evidence often lives here: answer first.
+    Head 'Built-in accounts and logon'
+    Get-LocalUser | Where-Object { $_.SID.Value -match '-(500|501)$' -and $_.Enabled } | ForEach-Object { Warn "Would be disabled: built-in account $($_.Name)" }
+    if ("$((Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon' -ErrorAction SilentlyContinue).AutoAdminLogon)" -eq '1') { Warn 'Would be turned off: automatic logon (AutoAdminLogon = 1)' }
+    Head 'Autoruns, startup items, scheduled tasks, WMI subscriptions'
+    Get-RunEntries | Where-Object { Test-SuspectRun $_ } | ForEach-Object { Warn "Would be removed: Run entry $($_.Name) = $($_.Cmd)" }
+    Get-StartupItems | ForEach-Object { Warn "Would be quarantined: startup item $($_.FullName)" }
+    Get-ScheduledTask | Where-Object { $_.TaskPath -notlike '\Microsoft\*' -and (Test-SuspectTask $_) } | ForEach-Object { Warn "Would be deleted: task $($_.TaskPath)$($_.TaskName) -> $($_.Actions.Execute) $($_.Actions.Arguments)" }
+    Get-WmiPersistence | ForEach-Object { Warn "Would be removed: WMI $($_.Kind) $($_.Name)" }
+    Head 'Files (whole drive, takes a few minutes)'
+    Get-BadFileHits (Get-ScanRoots) $false | Where-Object { $_.File.FullName -notmatch '\\AppData\\' } | ForEach-Object {
+        if (Test-AutoDeleteFile $_) { Warn "Would be deleted: [$($_.Why)] $($_.File.FullName)" } else { Info "Kept, reported: [$($_.Why)] $($_.File.FullName)" }
+    }
+    $sp = @($Cfg.Shares | ForEach-Object { $_.Path } | Where-Object { $_ })
+    $roots = @(@('C:\Users') + $sp + @(Get-IisRoots) | Where-Object { $_ -and (Test-Path -LiteralPath $_) })
+    Get-SensitiveHits $roots | ForEach-Object {
+        $what = if (Test-AutoQuarantineSensitive $_ (@('C:\Users') + $sp)) { 'Would be quarantined' } else { 'Reported only' }
+        Warn "${what}: passwords / personal data in $($_.File.FullName)"
+    }
     Head 'Listening ports (one snapshot)'
     $Auto = $true; $saved = $Cfg.ForensicsDone; $Cfg.ForensicsDone = $false   # CanDestroy is false: nothing below can remove anything
     Show-Listeners 1 0

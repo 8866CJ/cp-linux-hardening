@@ -54,9 +54,13 @@ function Step($Name, [scriptblock]$Do) {
 $ErrorReport = $null
 function Save-ErrorReport($Title) {
     if (-not $ErrorReport) { return }
-    $lines = @(Get-Content $Log -ErrorAction SilentlyContinue | Where-Object { $_ -like '`[!`]*' })
+    $all = @(Get-Content $Log -ErrorAction SilentlyContinue)
+    $lines = @($all | Where-Object { $_ -like '`[!`]*' })
+    # A warned-about file may have been removed a moment later: list removals too, or it looks missed.
+    $gone = @($all | Where-Object { $_ -match '^\[\+\] (Removed|Deleted|Killed|Disabled built-in)' })
     $body = @("===== $Title   finished $(Get-Date -Format 'HH:mm:ss')   full log: $Log =====") +
-            $(if ($lines) { $lines } else { '(no errors or warnings)' }) + ''
+            $(if ($lines) { $lines } else { '(no errors or warnings)' }) +
+            $(if ($gone) { @('-- removed / quarantined this run (C:\cp-quarantine) --') + $gone }) + ''
     for ($i = 0; $i -lt 10; $i++) {   # several windows may append at once
         try { Add-Content $ErrorReport $body -ErrorAction Stop; break } catch { Start-Sleep -Milliseconds 300 }
     }
@@ -676,23 +680,30 @@ function Test-KeptPath($Path, [bool]$SharesToo = $true) {
     }
     $false
 }
+function Get-BadFileHits([string[]]$Roots, [bool]$Images) {
+    Get-ChildItem $Roots -Recurse -File -Force -ErrorAction SilentlyContinue |
+        Where-Object { $_.FullName -notmatch '\\AppData\\Local\\(Microsoft|Packages|Temp\\.+\.tmp)|\\WinSxS\\|\\cp-quarantine\\|CyberPatriot|Bluefire|\\cp-log-|CyberPatriot-Toolkit|CP-Run\.ps1|' + $NotScanned } |
+        ForEach-Object {
+            $e = $_.Extension.TrimStart('.').ToLower()
+            $why = if ($e -in $MediaExt) { 'media' } elseif ($Images -and $e -in $ImageExt) { 'image' }
+                   elseif ($_.BaseName -match $SuspectName) { 'name' } elseif ($e -in $SuspectExt) { 'type' }
+            if ($why) { [pscustomobject]@{ Why = $why; File = $_ } }
+        } | Sort-Object Why
+}
+# What the automatic run deletes on its own: media and hacking-tool files outside AppData and the README's kept paths.
+function Test-AutoDeleteFile($h) {
+    $h.File.FullName -notmatch '\\AppData\\' -and -not (Test-KeptPath $h.File.FullName) -and ($h.Why -eq 'media' -or $h.File.Name -match $ToolFilePattern)
+}
 function Find-BadFiles([string[]]$Roots) {
     if (-not $Roots) { $r = if (-not $Auto) { Read-Host '  Folder to scan [Enter = whole drive except Windows and Program Files]' }; $Roots = if ($r) { $r } else { Get-ScanRoots } }
     Info "Scanning: $($Roots -join ', ')"
     $root = $Roots
     $images = Ask 'Include images (jpg/png/...)?'
     Info 'Scanning...'
-    $hits = Get-ChildItem $root -Recurse -File -Force -ErrorAction SilentlyContinue |
-        Where-Object { $_.FullName -notmatch '\\AppData\\Local\\(Microsoft|Packages|Temp\\.+\.tmp)|\\WinSxS\\|\\cp-quarantine\\|CyberPatriot|Bluefire|\\cp-log-|CyberPatriot-Toolkit|CP-Run\.ps1|' + $NotScanned } |
-        ForEach-Object {
-            $e = $_.Extension.TrimStart('.').ToLower()
-            $why = if ($e -in $MediaExt) { 'media' } elseif ($images -and $e -in $ImageExt) { 'image' }
-                   elseif ($_.BaseName -match $SuspectName) { 'name' } elseif ($e -in $SuspectExt) { 'type' }
-            if ($why) { [pscustomobject]@{ Why = $why; File = $_ } }
-        } | Sort-Object Why
+    $hits = Get-BadFileHits $root $images
     Info 'Answer forensics questions BEFORE deleting anything they might ask about.'
     Select-Items $hits { "[{0,-5}] {1}  ({2:N0} KB)" -f $_.Why, $_.File.FullName, ($_.File.Length / 1KB) } {
-        (CanDestroy) -and $_.File.FullName -notmatch '\\AppData\\' -and -not (Test-KeptPath $_.File.FullName) -and ($_.Why -eq 'media' -or $_.File.Name -match $ToolFilePattern) } | ForEach-Object {
+        (CanDestroy) -and (Test-AutoDeleteFile $_) } | ForEach-Object {
         Remove-Item -LiteralPath $_.File.FullName -Force -ErrorAction SilentlyContinue
         if (Test-Path -LiteralPath $_.File.FullName) { Warn "Could not delete $($_.File.FullName)" } else { Ok "Deleted $($_.File.FullName)" }
     }
@@ -722,6 +733,21 @@ function Move-ToQuarantine($Path) {
     try { Move-Item -LiteralPath $Path $dest -Force -ErrorAction Stop; Ok "Removed $Path (moved to $dest)" } catch { Warn "Could not remove $Path : $($_.Exception.Message)" }
 }
 function Test-Suspect($exe, $cmdline) { ("$exe $cmdline" -match $SuspectCmd) -or ($exe -and $exe -notmatch $TrustedExe) }
+# The run and the -Audit preview both decide with these, so the audit shows exactly what the run removes.
+function Get-RunEntries {
+    foreach ($k in $RunKeys) {
+        $p = Get-ItemProperty $k -ErrorAction SilentlyContinue
+        if ($p) { $p.PSObject.Properties | Where-Object { $_.Name -notlike 'PS*' } | ForEach-Object { [pscustomobject]@{ Key = $k; Name = $_.Name; Cmd = $_.Value } } }
+    }
+}
+function Test-SuspectRun($r) { "$($r.Cmd)" -notmatch 'CyberPatriot|Bluefire' -and (Test-Suspect "$($r.Cmd)" '') }
+function Test-SuspectTask($t) {
+    "$($t.TaskPath)$($t.TaskName) $($t.Actions.Execute)" -notmatch 'CyberPatriot|Bluefire' -and (Test-Suspect ($t.Actions.Execute -join ';') ($t.Actions.Arguments -join ';'))
+}
+function Get-StartupItems {
+    Get-ChildItem "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\StartUp\*", 'C:\Users\*\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\*' -Force -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -ne 'desktop.ini' -and $_.FullName -notmatch 'CyberPatriot|Bluefire' }
+}
 # After its task / Run entry is removed, the script or program it launched goes to C:\cp-quarantine too
 # (left behind, it is still a backdoor and still scored). Never touches Windows, Program Files or the scoring engine.
 function Remove-LaunchTarget($CmdLine) {
@@ -734,6 +760,13 @@ function Remove-LaunchTarget($CmdLine) {
 # the binding first, then the filter and consumer it joined.
 $WmiDefault = '^(SCM Event Log (Filter|Consumer)|BVTFilter|BVTConsumer)$'
 function Remove-WmiPersistence {
+    $items = @(Get-WmiPersistence)
+    if (-not $items) { Say '  [=] Only the Windows default WMI subscriptions' DarkGreen; return }
+    Select-Items $items { "$($_.Kind): $($_.Name)" } { CanDestroy } | ForEach-Object {
+        try { Remove-CimInstance -InputObject $_.Obj -ErrorAction Stop; Ok "Removed WMI $($_.Kind) $($_.Name)" } catch { Warn "WMI $($_.Kind) $($_.Name): $($_.Exception.Message)" }
+    }
+}
+function Get-WmiPersistence {
     $ns = 'root\subscription'
     $name = { param($ref) if ("$ref" -match 'Name\s*=\s*"([^"]+)"') { $matches[1] } else { "$($ref.Name)" } }
     $bind = @(Get-CimInstance -Namespace $ns -ClassName __FilterToConsumerBinding -ErrorAction SilentlyContinue |
@@ -743,11 +776,7 @@ function Remove-WmiPersistence {
     $items = @($bind | ForEach-Object { [pscustomobject]@{ Kind = 'binding'; Name = "$(& $name $_.Filter) -> $(& $name $_.Consumer)"; Obj = $_ } }) +
              @($filters | ForEach-Object { [pscustomobject]@{ Kind = 'filter'; Name = "$($_.Name)  [$($_.Query)]"; Obj = $_ } }) +
              @($consumers | ForEach-Object { [pscustomobject]@{ Kind = $_.CimClass.CimClassName; Name = "$($_.Name)  [$($_.CommandLineTemplate)$($_.ScriptText)]"; Obj = $_ } })
-    $items = @($items | Where-Object { $_.Name -notmatch 'CyberPatriot|Bluefire' })
-    if (-not $items) { Say '  [=] Only the Windows default WMI subscriptions' DarkGreen; return }
-    Select-Items $items { "$($_.Kind): $($_.Name)" } { CanDestroy } | ForEach-Object {
-        try { Remove-CimInstance -InputObject $_.Obj -ErrorAction Stop; Ok "Removed WMI $($_.Kind) $($_.Name)" } catch { Warn "WMI $($_.Kind) $($_.Name): $($_.Exception.Message)" }
-    }
+    $items | Where-Object { $_.Name -notmatch 'CyberPatriot|Bluefire' }
 }
 function Invoke-Review {
     Head 'Non-default SMB shares'
@@ -773,23 +802,15 @@ function Invoke-Review {
         }
 
     Head 'Run / RunOnce registry entries'
-    $runKeys = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run', 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce',
-               'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run',
-               'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run', 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce'
-    $run = foreach ($k in $runKeys) {
-        $p = Get-ItemProperty $k -ErrorAction SilentlyContinue
-        if ($p) { $p.PSObject.Properties | Where-Object { $_.Name -notlike 'PS*' } | ForEach-Object { [pscustomobject]@{ Key = $k; Name = $_.Name; Cmd = $_.Value } } }
-    }
-    Select-Items $run { "$($_.Name) = $($_.Cmd)" } { (CanDestroy) -and "$($_.Cmd)" -notmatch 'CyberPatriot|Bluefire' -and (Test-Suspect "$($_.Cmd)" '') } | ForEach-Object { Remove-ItemProperty $_.Key -Name $_.Name; Ok "Removed autorun $($_.Name)"; Remove-LaunchTarget $_.Cmd }
+    Select-Items (Get-RunEntries) { "$($_.Name) = $($_.Cmd)" } { (CanDestroy) -and (Test-SuspectRun $_) } | ForEach-Object { Remove-ItemProperty $_.Key -Name $_.Name; Ok "Removed autorun $($_.Name)"; Remove-LaunchTarget $_.Cmd }
 
     Head 'Startup folders'
-    Select-Items (Get-ChildItem "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\StartUp\*", 'C:\Users\*\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\*' -Force -ErrorAction SilentlyContinue |
-        Where-Object { $_.Name -ne 'desktop.ini' }) { $_.FullName } { (CanDestroy) -and $_.FullName -notmatch 'CyberPatriot|Bluefire' } | ForEach-Object { Move-ToQuarantine $_.FullName }
+    Select-Items (Get-StartupItems) { $_.FullName } { CanDestroy } | ForEach-Object { Move-ToQuarantine $_.FullName }
 
     Head 'Scheduled tasks outside \Microsoft\'
     Select-Items (Get-ScheduledTask | Where-Object { $_.TaskPath -notlike '\Microsoft\*' }) {
         "{0}{1}  ->  {2} {3}" -f $_.TaskPath, $_.TaskName, ($_.Actions.Execute -join ';'), ($_.Actions.Arguments -join ';')
-    } { (CanDestroy) -and "$($_.TaskPath)$($_.TaskName) $($_.Actions.Execute)" -notmatch 'CyberPatriot|Bluefire' -and (Test-Suspect ($_.Actions.Execute -join ';') ($_.Actions.Arguments -join ';')) } | ForEach-Object {
+    } { (CanDestroy) -and (Test-SuspectTask $_) } | ForEach-Object {
         $_ | Unregister-ScheduledTask -Confirm:$false -ErrorAction SilentlyContinue   # piping the object works for root-folder tasks too
         if (Get-ScheduledTask -TaskName $_.TaskName -TaskPath $_.TaskPath -ErrorAction SilentlyContinue) { Warn "Could not delete scheduled task $($_.TaskPath)$($_.TaskName)" }
         else { Ok "Deleted scheduled task $($_.TaskPath)$($_.TaskName)"; Remove-LaunchTarget "$($_.Actions.Execute) $($_.Actions.Arguments)" }
@@ -1462,7 +1483,19 @@ function Find-SensitiveFiles([string[]]$Roots, [string[]]$AutoRoots) {
     $Roots = @($Roots | Where-Object { $_ -and (Test-Path -LiteralPath $_) })
     if (-not $Roots) { return }
     Info "Reading text files under: $($Roots -join ', ')"
-    $hits = Get-ChildItem -LiteralPath $Roots -Recurse -File -Force -ErrorAction SilentlyContinue |
+    $hits = @(Get-SensitiveHits $Roots)
+    foreach ($h in $hits) { Warn "Possible passwords / personal data: $($h.File.FullName)   line: $($h.Line.Substring(0, [Math]::Min(80, $h.Line.Length)))" }
+    Select-Items $hits { "$($_.File.FullName)   -> $($_.Line.Substring(0, [Math]::Min(60, $_.Line.Length)))" } {
+        (CanDestroy) -and (Test-AutoQuarantineSensitive $_ $AutoRoots)
+    } | ForEach-Object { Move-ToQuarantine $_.File.FullName }
+}
+function Test-AutoQuarantineSensitive($h, [string[]]$AutoRoots) {
+    $path = $h.File.FullName
+    $Cfg.QuarantineSensitiveInShares -and -not (Test-KeptPath $path -SharesToo:$false) -and
+        [bool]($AutoRoots | Where-Object { $_ -and $path.StartsWith($_.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase) })
+}
+function Get-SensitiveHits([string[]]$Roots) {
+    Get-ChildItem -LiteralPath $Roots -Recurse -File -Force -ErrorAction SilentlyContinue |
         Where-Object { $_.Length -lt 5MB -and $_.Extension.TrimStart('.').ToLower() -in $TextExt -and $_.FullName -notmatch '\\AppData\\|CyberPatriot|Bluefire|cp-quarantine|Forensic|README|cp-log-|CP-Errors|' + $NotScanned } |
         ForEach-Object {
             $m = Select-String -LiteralPath $_.FullName -Pattern $SensitivePattern -List -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -1470,12 +1503,6 @@ function Find-SensitiveFiles([string[]]$Roots, [string[]]$AutoRoots) {
             # The name alone can give it away (dwg-viewer-update-keys.txt held a password list without the word "password").
             elseif ($_.BaseName -match $SensitiveName) { [pscustomobject]@{ File = $_; Line = "(file name) $((Get-Content -LiteralPath $_.FullName -TotalCount 1 -ErrorAction SilentlyContinue))" } }
         }
-    foreach ($h in $hits) { Warn "Possible passwords / personal data: $($h.File.FullName)   line: $($h.Line.Substring(0, [Math]::Min(80, $h.Line.Length)))" }
-    Select-Items $hits { "$($_.File.FullName)   -> $($_.Line.Substring(0, [Math]::Min(60, $_.Line.Length)))" } {
-        $path = $_.File.FullName
-        (CanDestroy) -and $Cfg.QuarantineSensitiveInShares -and -not (Test-KeptPath $path -SharesToo:$false) -and
-            [bool]($AutoRoots | Where-Object { $_ -and $path.StartsWith($_.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase) })
-    } | ForEach-Object { Move-ToQuarantine $_.File.FullName }
 }
 
 # ==============================================================================
