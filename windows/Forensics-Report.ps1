@@ -181,7 +181,7 @@ $extras = Join-Path $PSScriptRoot 'CP-Extras.ps1'
 if (Test-Path $extras) {
     . $extras
     W "Extra findings (fixed only when the name is in the config's Fix list):"
-    foreach ($f in Get-ExtraFindings) { foreach ($l in $f.Found) { W "  [$($f.Name)] $l" } }
+    foreach ($f in Get-ExtraFindings) { if ($f.Error) { W "  [$($f.Name)] (could not check: $($f.Error))" }; foreach ($l in $f.Found) { W "  [$($f.Name)] $l" } }
 }
 W 'Services not from Windows (unknown names can be backdoors):'
 Get-CimInstance Win32_Service | Where-Object { $_.PathName -and $_.PathName -notmatch '\\Windows\\(system32|SysWOW64|Microsoft\.NET|servicing)\\|Windows Defender|VMware' } |

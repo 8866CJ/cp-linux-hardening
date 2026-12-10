@@ -46,6 +46,10 @@ if (@($sens | ForEach-Object { $_.File.Name }) -notcontains 'irs-portal-logins.t
 if (@($sens | ForEach-Object { $_.File.Name }) -notcontains 'ftp-list.txt') { throw 'credential list (name : password lines) not found' }
 if (@($sens | ForEach-Object { $_.File.Name }) -contains 'notes.txt') { throw 'plain notes flagged as sensitive' }
 if (-not (Test-AutoQuarantineSensitive $sens[0] @("$t\Users"))) { throw 'login file under an auto root not quarantined' }
+New-Item -ItemType Directory -Force "$t\Finance" | Out-Null; Set-Content "$t\Finance\Accounts Payable 2024.csv" 'vendor,amount'
+$fin = @(Get-SensitiveHits @("$t\Finance")) | Where-Object { $_.File.Name -like 'Accounts*' }
+if (-not $fin) { throw 'accounts file in a share not even reported' }
+if (Test-AutoQuarantineSensitive $fin[0] @("$t\Users", "$t\Finance")) { throw 'business accounts file in a share would be quarantined' }
 if (Test-AutoQuarantineSensitive $sens[0] @("$t\Shares")) { throw 'quarantined outside the auto roots' }
 "login file: quarantined under C:\Users-style root, only reported elsewhere"
 
@@ -155,11 +159,12 @@ if ($all.Count -lt 16) { throw "extras: only $($all.Count) checks" }
 $script:fixed = 0
 $Extras['TestX'] = @{ Label = 'test'; Detect = { 'something' }; Fix = { $script:fixed++ } }
 $Extras['TestY'] = @{ Label = 'test'; Detect = { }; Fix = { $script:fixed += 100 } }
+$Extras['TestZ'] = @{ Label = 'test'; Detect = { throw 'Access is denied' }; Fix = { $script:fixed += 1000 } }
 $Cfg = @{ Fix = @(); ForensicsDone = $true }; $Auto = $false
 Invoke-Extras; if ($script:fixed) { throw 'extras: fixed without being in Fix' }
-$Cfg.Fix = @('TestX', 'TestY'); Invoke-Extras
+$Cfg.Fix = @('TestX', 'TestY', 'TestZ'); Invoke-Extras
 if ($script:fixed -ne 1) { throw "extras: expected only the found + named fix to run, got $($script:fixed)" }
-$Extras.Remove('TestX'); $Extras.Remove('TestY')
+$Extras.Remove('TestX'); $Extras.Remove('TestY'); $Extras.Remove('TestZ')
 $ff = Join-Path $env:TEMP 'cp-prefs-test.js'
 Set-Content $ff "user_pref(`"browser.safebrowsing.malware.enabled`", false);`nuser_pref(`"other.pref`", 1);" -NoNewline
 Set-FirefoxPrefs $ff; $t = Get-Content $ff -Raw; Remove-Item $ff
@@ -170,6 +175,13 @@ if ((Get-AutoAnswer "Decode the rot13 message in $fd\r.txt") -ne 'secret message
 if ((Get-AutoAnswer "Decode the URL-encoded text in $fd\u.txt") -ne 'secret message!') { throw 'url' }
 if (-not (Get-AutoAnswer "Who owns the file $fd\o.txt?")) { throw 'owner' }
 if (Get-AutoAnswer "What does $fd\r.txt say? Decode it.") { throw 'rot13 used without the question naming it' }
+Set-Content "$fd\e.txt" '' -NoNewline
+if (Get-AutoAnswer "Decode the base64 message in $fd\e.txt") { throw 'empty file answered' }   # must not throw either
+[IO.File]::WriteAllBytes("$fd\g.txt", [byte[]](0x25, 0x30, 0x31, 0x25, 0x46, 0x46))   # %01%FF
+if (Get-AutoAnswer "Decode the URL-encoded text in $fd\g.txt") { throw 'non-printable URL decode answered' }
+Set-Content "$fd\b.txt" 'c2VjcmV0' -NoNewline
+if ((Get-AutoAnswer "Decode the note the owner of the company left in $fd\b.txt") -ne 'secret') { throw 'owner check ran before decode' }
+if (Get-AutoAnswer "What URL does the script in $fd\u.txt contact?") { throw 'bare word URL triggered a decode' }
 Remove-Item $fd -Recurse -Force
 "extras: Fix gate, Firefox prefs, rot13 / url / owner answers ok"
 

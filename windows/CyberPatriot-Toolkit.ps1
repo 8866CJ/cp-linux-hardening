@@ -681,9 +681,12 @@ function Set-Services {
     # Then wait for all of them together (20 s at most); a straggler is forced.
     $end = (Get-Date).AddSeconds(20)
     while ($stopping -and (Get-Date) -lt $end) {
-        $stopping = @($stopping | Where-Object { (Get-Service $_ -ErrorAction SilentlyContinue).Status -notin 'Stopped', $null }); if ($stopping) { Start-Sleep -Milliseconds 500 }
+        $stopping = @($stopping | Where-Object { (Get-Service $_ -ErrorAction SilentlyContinue).Status -notin 'Stopped', $null })
+        # A service refused while a dependent ran (SSDPSRV before upnphost: error 1051): ask again once the dependent stopped.
+        $stopping | Where-Object { (Get-Service $_ -ErrorAction SilentlyContinue).Status -eq 'Running' } | ForEach-Object { sc.exe stop $_ | Out-Null }
+        if ($stopping) { Start-Sleep -Milliseconds 500 }
     }
-    foreach ($n in $stopping) { Stop-Service $n -Force -ErrorAction SilentlyContinue; if ((Get-Service $n).Status -ne 'Stopped') { Warn "Service $n is disabled but still $((Get-Service $n).Status)" } }
+    foreach ($n in $stopping) { Stop-Service $n -Force -ErrorAction SilentlyContinue; $st = (Get-Service $n -ErrorAction SilentlyContinue).Status; if ($st -and $st -ne 'Stopped') { Warn "Service $n is disabled but still $st" } }
     Head 'Remote management / polling agents (README: company uses none)'
     Select-Items (Get-CimInstance Win32_Service | Where-Object { "$($_.Name) $($_.DisplayName) $($_.PathName)" -match $RmmPattern }) { "$($_.Name)  ($($_.DisplayName))  $($_.State)" } { $true } |
         ForEach-Object {
@@ -1220,18 +1223,15 @@ function Get-AutoAnswer($Question) {
         $alg = ($matches[1] -replace '-', '').ToUpper()
         return (Get-FileHash -LiteralPath $path -Algorithm $alg).Hash.ToLower()
     }
-    if ($Question -match '(?i)\bwho\s+(owns|is the owner)|\bowner of\b') {
-        return ((Get-Acl -LiteralPath $path).Owner -split '\\')[-1]
-    }
-    if ($Question -match '(?i)\b(decode|encoded|base64|hex|rot-?13|caesar|url)\b') {
-        $s = (Get-Content -LiteralPath $path -Raw).Trim()
-        # rot13 always "decodes" to letters, so only when the question names it.
-        if ($Question -match '(?i)\b(rot-?13|caesar)\b') {
+    if ($Question -match '(?i)\b(decode|encoded|base64|hex|rot-?13|url-?(en|de)cod\w*)\b') {
+        $s = "$(Get-Content -LiteralPath $path -Raw)".Trim()
+        $printable = { param($x) $x -and $x -match '^[\x20-\x7E\r\n\t]+$' }
+        # rot13 always "decodes" to letters, so only when the question names it (a Caesar shift is left to a person).
+        if ($Question -match '(?i)\brot-?13\b') {
             return (-join ($s.ToCharArray() | ForEach-Object { $n = [int]$_
                 if ($n -ge 65 -and $n -le 90) { [char](($n - 52) % 26 + 65) } elseif ($n -ge 97 -and $n -le 122) { [char](($n - 84) % 26 + 97) } else { $_ } })).Trim()
         }
-        if ($s -match '%[0-9A-Fa-f]{2}') { $t = [Uri]::UnescapeDataString($s); if ($t -ne $s) { return $t.Trim() } }
-        $printable = { param($x) $x -and $x -match '^[\x20-\x7E\r\n\t]+$' }
+        if ($s -match '%[0-9A-Fa-f]{2}') { $t = [Uri]::UnescapeDataString($s); if ($t -ne $s -and (& $printable $t)) { return $t.Trim() } }
         $t = try { [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($s)) } catch { $null }
         if (& $printable $t) { return $t.Trim() }
         if ($s -match '^(?:0x)?([0-9a-fA-F]{2}[\s:]?)+$') {
@@ -1239,6 +1239,11 @@ function Get-AutoAnswer($Question) {
             if (& $printable $t) { return $t.Trim() }
         }
         if ($s -match '^[01]{8}(\s+[01]{8})*$') { return (-join ($s -split '\s+' | ForEach-Object { [char][Convert]::ToByte($_, 2) })).Trim() }
+        return
+    }
+    # After decoding: "decode the note the owner left in ..." is a decode question, not an owner one.
+    if ($Question -match '(?i)\bwho\s+(owns|is the owner)|\bowner of\b') {
+        return ((Get-Acl -LiteralPath $path).Owner -split '\\')[-1]
     }
 }
 # The question without its ANSWER lines and without example text (CyberPatriot files show an example answer, e.g.
@@ -1273,7 +1278,7 @@ function Set-ForensicsAnswers($Dir = [Environment]::GetFolderPath('Desktop')) {
         $answers = @(); $from = ''
         foreach ($k in $given.Keys) { if ([int]"$k" -eq $num) { $answers = @($given[$k] | ForEach-Object { "$_" } | Where-Object { $_ }); $from = 'config' } }
         if (-not $answers -and $blank) {
-            $a = Get-AutoAnswer (Get-QuestionText $text); if ($a) { $answers = @($a); $from = 'worked out automatically' }
+            $a = try { Get-AutoAnswer (Get-QuestionText $text) } catch { $null }; if ($a) { $answers = @($a); $from = 'worked out automatically' }
         }
         $last = $all[-1]
         if (-not $answers) {
@@ -1694,8 +1699,12 @@ function Find-SensitiveFiles([string[]]$Roots, [string[]]$AutoRoots) {
 }
 function Test-AutoQuarantineSensitive($h, [string[]]$AutoRoots) {
     $path = $h.File.FullName
-    $Cfg.QuarantineSensitiveInShares -and -not (Test-KeptPath $path -SharesToo:$false) -and
-        [bool]($AutoRoots | Where-Object { $_ -and $path.StartsWith($_.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase) })
+    # Under C:\Users a "do not share" list or *accounts* file is a planted password list; in a README share it can be
+    # business data ("Accounts Payable 2024.csv"): there those two only get reported.
+    $weak = "$($h.Line)" -match '(?i)do not share' -or ("$($h.Line)" -like '(file name)*' -and $h.File.BaseName -match '(?i)\baccounts\b' -and $h.File.BaseName -notmatch '(?i)pass(word|wd)?|cred(ential)?s?|secret|\bkeys?\b|logins?\b|\bssn\b')
+    $under = @($AutoRoots | Where-Object { $_ -and $path.StartsWith($_.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase) })
+    if ($weak -and -not @($under | Where-Object { $_ -match '\\Users\\?$' })) { return $false }   # under a share root, not the Users root
+    $Cfg.QuarantineSensitiveInShares -and -not (Test-KeptPath $path -SharesToo:$false) -and [bool]$under
 }
 function Get-SensitiveHits([string[]]$Roots) {
     Get-ChildItem -LiteralPath $Roots -Recurse -File -Force -ErrorAction SilentlyContinue |
@@ -1751,7 +1760,7 @@ function Find-RenamedTools {
     # unsigned with no version info (telnet.exe on the first Windows 11 run). Only when something was flagged:
     # let that window finish, then look at the flagged files again.
     # Only the features window's own files can be caught mid-removal: a planted dwmhostsvc.exe must not wait (84 s).
-    if (@($sus | Where-Object { $_.File.Name -match '^(telnet|tftp|tcpsvcs|tlntsvr|tlntadmn)\.exe$' }) -and $Auto -and $ErrorReport) {
+    if (@($sus | Where-Object { $_.File.Name -match '^(telnet|tftp|tcpsvcs|tlntsvr|tlntadmn|snmp|snmptrap|workfolders|mount|umount|showmount|nfsadmin)\.exe$' }) -and $Auto -and $ErrorReport) {
         $end = (Get-Date).AddMinutes(5)
         while ((Get-Date) -lt $end -and -not (Select-String -LiteralPath $ErrorReport -Pattern '^===== Windows features' -Quiet -ErrorAction SilentlyContinue)) {
             Info 'Something looked odd in System32 - waiting for the Windows features window to finish, then checking again...'; Start-Sleep 10
@@ -1827,7 +1836,7 @@ function Remove-ScriptListener($r) {
     Stop-Process -Id $r.ProcId -Force -ErrorAction SilentlyContinue; Ok "Killed listener $($r.Name) (pid $($r.ProcId), port $($r.Port)) running $($r.Scripts -join ', ')"
     foreach ($sc in $r.Scripts) { Remove-Backdoor $sc }
 }
-function Show-Listeners($Snapshots = 3, $GapSeconds = 8, $Rows) {
+function Show-Listeners($Snapshots = 3, $GapSeconds = 5, $Rows) {
     if (-not $Rows) { $Rows = @(Get-Listeners $Snapshots $GapSeconds) }
     foreach ($r in $Rows) {
         $known = if ($KnownPorts.ContainsKey($r.Port)) { "[$($KnownPorts[$r.Port])]" } else { '' }
@@ -2203,10 +2212,10 @@ function Invoke-FinalCheck {
     if (Test-Path $AppCmd) {
         # Read the way a scoring engine reads them: effective value at server level / site defaults.
         $db = "$(& $AppCmd list config /section:system.webServer/directoryBrowse /text:enabled)".Trim()
-        if ($db -eq 'true') { Warn "IIS directory browsing is ON   fix: & '$AppCmd' set config /section:system.webServer/directoryBrowse /enabled:false" } else { Ok 'Checked: IIS directory browsing off' }
+        if ($db -eq 'true' -or $db -match 'ERROR') { Warn "IIS directory browsing is ON   fix: & '$AppCmd' set config /section:system.webServer/directoryBrowse /enabled:false   (read: '$db')" } else { Ok 'Checked: IIS directory browsing off' }
         if ('ftpsvc' -in $GoodServices -or (Get-Service ftpsvc -ErrorAction SilentlyContinue)) {
             $fa = "$(& $AppCmd list config /section:system.applicationHost/sites /text:siteDefaults.ftpServer.security.authentication.anonymousAuthentication.enabled)".Trim()
-            if ($fa -eq 'true') { Warn "FTP anonymous logon is ON   fix: & '$AppCmd' set config /section:system.applicationHost/sites '/siteDefaults.ftpServer.security.authentication.anonymousAuthentication.enabled:false' /commit:apphost" } else { Ok 'Checked: FTP anonymous logon off' }
+            if ($fa -eq 'true' -or $fa -match 'ERROR') { Warn "FTP anonymous logon is ON or unreadable ('$fa')   fix: & '$AppCmd' set config /section:system.applicationHost/sites '/siteDefaults.ftpServer.security.authentication.anonymousAuthentication.enabled:false' /commit:apphost" } else { Ok 'Checked: FTP anonymous logon off' }
         }
     }
     $off = @(Get-NetFirewallProfile | Where-Object { -not $_.Enabled })

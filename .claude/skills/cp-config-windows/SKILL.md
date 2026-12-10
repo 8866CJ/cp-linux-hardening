@@ -57,7 +57,7 @@ Never put README passwords in the file.
 
 - Read the EVIDENCE under each question and the SYSTEM SUMMARY. Typical answers: the account not in the README (intruder), the share with `Everyone=Full`, a non-Windows task that runs a script as SYSTEM, the WMI filter name.
 - Read triggers exactly: "at every logon" means the task with trigger `Logon`, not the one with `Boot`.
-- The run solves these on its own, so leave them out of `ForensicsAnswers`: SHA-256/SHA-1/MD5 of a named file; base64, hex or binary in a named file; rot13 only when the question says rot13/Caesar; URL-encoded text; "who owns file X". If the report already shows the decoded text, you may still put it in.
+- The run solves these on its own, so leave them out of `ForensicsAnswers`: SHA-256/SHA-1/MD5 of a named file; base64, hex or binary in a named file; rot13 only when the question says rot13 (a Caesar shift is answered by hand); URL-encoded text only when the question says URL-encoded/decoded; "who owns file X". If the report already shows the decoded text, you may still put it in.
 - Real CyberPatriot files show an example answer (`EXAMPLE: ...`) above the blank `ANSWER:` line. Never answer with the example; the run only fills blank / `<Type Answer Here>` lines and ignores example text.
 
 ## Extra findings (`Fix`)
