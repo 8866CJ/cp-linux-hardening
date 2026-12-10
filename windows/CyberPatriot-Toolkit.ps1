@@ -321,7 +321,7 @@ function Edit-Groups {
 function Set-PasswordPolicy {
     if ($IsDC) { Warn 'DC: domain policy (gpmc.msc > Default Domain Policy) overrides this. Applying locally anyway.' }
     $p = @{
-        MinimumPasswordAge    = 1;  MaximumPasswordAge = 60; MinimumPasswordLength = 12
+        MinimumPasswordAge    = 1;  MaximumPasswordAge = 60; MinimumPasswordLength = 14
         PasswordComplexity    = 1;  PasswordHistorySize = 24; ClearTextPassword = 0
         LockoutBadCount       = 5;  LockoutDuration = 30; ResetLockoutCount = 30
         EnableGuestAccount    = 0;  LSAAnonymousNameLookup = 0; ForceLogoffWhenHourExpire = 1
@@ -602,6 +602,8 @@ function Set-RemoteAccess($Rdp) {
     Set-Reg $tsp UserAuthentication 1 'RDP policy: require NLA'
     Set-Reg $tsp MinEncryptionLevel 3 'RDP policy: high encryption'
     Set-Reg $tsp fAllowToGetHelp 0 'Policy: Remote Assistance off'
+    Set-Reg $tsp fDisableCdm 1 'RDP policy: no drive redirection'
+    Set-Reg $tsp MaxIdleTime 1800000 'RDP policy: idle sessions end after 30 minutes'
     $rdp = "$ts\WinStations\RDP-Tcp"
     Set-Reg $rdp UserAuthentication 1 'RDP network level authentication enabled'
     Set-Reg $rdp SecurityLayer 2 'RDP security layer: TLS'
