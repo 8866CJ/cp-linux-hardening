@@ -388,6 +388,7 @@ function Set-SecurityOptions {
         @($lsa, 'NoLMHash', 1, 'Do not store LAN Manager hash'),
         @($lsa, 'LmCompatibilityLevel', 5, 'NTLMv2 only, refuse LM & NTLM'),
         @('HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\DNSClient', 'EnableMulticast', 0, 'LLMNR (multicast name resolution) off'),
+        @('HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\PointAndPrint', 'RestrictDriverInstallationToAdministrators', 1, 'Point and Print: only administrators install printer drivers'),
         @($lsa, 'SCENoApplyLegacyAuditPolicy', 1, 'Audit subcategory settings override categories'),
         @($lsa, 'RunAsPPL', 1, 'LSA protection'),
         @('HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\WDigest', 'UseLogonCredential', 0, 'WDigest plaintext creds off'),
@@ -781,8 +782,9 @@ function Uninstall-App($p) {
     $cmd = if ($p.QuietUninstallString) { $p.QuietUninstallString } else { $p.UninstallString }
     $msi = $cmd -match 'msiexec'
     if ($msi) { $cmd = ($cmd -replace '/I', '/X') + ' /qb /norestart' }
-    elseif ($Auto -and -not $p.QuietUninstallString) {   # silent switches: Inno Setup, then NSIS (Wireshark, Npcap, ...)
+    elseif ($Auto -and -not $p.QuietUninstallString) {   # silent switches: Inno Setup, NSIS (Wireshark, Npcap, ...), Avast Icarus (CCleaner 7)
         if ($cmd -match 'unins\d+\.exe') { $cmd += ' /VERYSILENT /SUPPRESSMSGBOXES /NORESTART' } elseif ($cmd -match 'uninst[^\\]*\.exe') { $cmd += ' /S' }
+        elseif ($cmd -match 'icarus\.exe') { $cmd += ' /silent' }   # without it CCleaner 7's uninstaller waits for a click
     }
     Info "Running: $cmd  (finish any uninstaller window that opens)"
     if ($Auto -and -not $msi) {   # GUI uninstallers would block the run - leave their windows open and move on
