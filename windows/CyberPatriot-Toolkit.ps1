@@ -781,6 +781,8 @@ function Remove-BadSoftware {
 function Uninstall-App($p) {
     $cmd = if ($p.QuietUninstallString) { $p.QuietUninstallString } else { $p.UninstallString }
     $msi = $cmd -match 'msiexec'
+    # WinRAR registers C:\Program Files\WinRAR\uninstall.exe unquoted: cmd /c would run "C:\Program" and nothing happens
+    if (-not $msi -and $cmd -notmatch '^\s*"' -and $cmd -match '^\s*(.+?\.exe)(\s.*)?$') { $cmd = "`"$($matches[1])`"$($matches[2])" }
     if ($msi) { $cmd = ($cmd -replace '/I', '/X') + ' /qb /norestart' }
     elseif ($Auto -and -not $p.QuietUninstallString) {   # silent switches: Inno Setup, NSIS (Wireshark, Npcap, ...), Avast Icarus (CCleaner 7)
         if ($cmd -match 'unins\d+\.exe') { $cmd += ' /VERYSILENT /SUPPRESSMSGBOXES /NORESTART' } elseif ($cmd -match 'uninst[^\\]*\.exe') { $cmd += ' /S' }
