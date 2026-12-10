@@ -1233,12 +1233,29 @@ function Resolve-QuestionPath($t) {
     # C:\path\file.ext, or ~user/path/file.ext (= C:\Users\user\path\file.ext)
     if ($t -match '~(\w[\w.\-]*)[/\\]([^\s"?]+)') { return (Join-Path "$env:SystemDrive\Users\$($matches[1])" ($matches[2].TrimEnd('.', ',') -replace '/', '\')) }
     if ($t -match '([A-Za-z]:\\[^"?\r\n]+?\.\w{1,5})\b') { return $matches[1] }
+    # Only a file name ("the RIPEMD-160 sum of nina.jpg"): use it when exactly one such file exists outside Windows.
+    foreach ($m in [regex]::Matches($t, '\b([\w\-]+\.(?:jpe?g|png|gif|bmp|txt|docx?|xlsx?|pdf|zip|mp3|mp4|wav|csv|exe|dll|ps1|bat|cmd|log|ini|xml|html?))\b', 'IgnoreCase')) {
+        $hits = @(Get-ChildItem (Get-ScanRoots) -Recurse -File -Force -Filter $m.Groups[1].Value -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -notmatch '\\AppData\\|\\cp-quarantine\\|CyberPatriot|Bluefire' })
+        if ($hits.Count -eq 1) { return $hits[0].FullName }
+    }
 }
+# Shares other than Windows' own (C$, ADMIN$, IPC$, print$).
+function Get-NonDefaultShares { @(Get-SmbShare -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch '^([A-Z]\$|ADMIN\$|IPC\$|print\$)$' -and $_.Path }) }
 function Get-AutoAnswer($Question) {
+    # "The absolute path of the directory being shared" / "the share name": only when exactly one extra share exists.
+    # Not when the share is only where a file to hash/decode lives.
+    if ($Question -match '(?i)\bshar(e|ed|ing)\b' -and $Question -notmatch '(?i)hash|\bsum\b|sha-?\d|md5|ripemd|decod|encod|base64|\bhex\b|\bowner\b') {
+        $sh = @(Get-NonDefaultShares)   # @(): one share comes back as a single object with no .Count in PS 5.1
+        if ($sh.Count -eq 1) {
+            if ($Question -match '(?i)\bpath\b') { return $sh[0].Path }
+            if ($Question -match '(?i)\bname\b') { return $sh[0].Name }
+        }
+    }
     $path = Resolve-QuestionPath $Question
     if (-not $path -or -not (Test-Path -LiteralPath $path -PathType Leaf)) { return }
-    if ($Question -match '(?i)\b(sha-?256|sha-?1|md5)\b') {
-        $alg = ($matches[1] -replace '-', '').ToUpper()
+    if ($Question -match '(?i)\b(sha-?512|sha-?384|sha-?256|sha-?1|md5|ripemd-?160)\b') {
+        $alg = ($matches[1] -replace '-', '').ToUpper()   # RIPEMD160 is in Windows PowerShell 5.1's Get-FileHash
         return (Get-FileHash -LiteralPath $path -Algorithm $alg).Hash.ToLower()
     }
     if ($Question -match '(?i)\b(decode|encoded|base64|hex|rot-?13|url-?(en|de)cod\w*)\b') {

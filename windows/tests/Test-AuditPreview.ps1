@@ -6,7 +6,7 @@ $fns = 'Test-Suspect', 'Get-RunEntries', 'Test-SuspectRun', 'Test-SuspectTask', 
        'Get-BadFileHits', 'Test-AutoDeleteFile', 'Test-KeptPath', 'Get-SensitiveHits', 'Test-AutoQuarantineSensitive', 'Set-Reg', 'Test-Desired', 'Save-Desired', 'Read-Desired',
        'Get-LaunchPaths', 'Test-ScriptLauncher', 'Get-FileTrust', 'Get-ServiceExe', 'Test-SuspectService', 'Get-SuspectServices', 'Get-ProgramVerdict',
        'Test-Required', 'Test-RemoveListed', 'Get-IfeoDebuggers', 'Get-AccessibilityFakes', 'Get-Listeners', 'Get-Installed',
-       'Get-QuestionText', 'Get-AutoAnswer', 'Resolve-QuestionPath', 'Set-ForensicsAnswers', 'Get-RenamedToolHits', 'CanDestroy'
+       'Get-QuestionText', 'Get-AutoAnswer', 'Resolve-QuestionPath', 'Set-ForensicsAnswers', 'Get-RenamedToolHits', 'CanDestroy', 'Get-NonDefaultShares', 'Get-ScanRoots'
 $vars = 'SuspectCmd', 'TrustedExe', 'RunKeys', 'WmiDefault', 'MediaExt', 'ImageExt', 'SuspectName', 'SuspectExt', 'NotScanned',
         'ToolFilePattern', 'TextExt', 'SensitivePattern', 'SensitiveName', 'BadSoftware', 'GamePattern', 'RemoteToolPattern', 'Desired',
         'RmmPattern', 'LaunchTrusted', 'ScriptExtRx', 'ServiceKeep', 'GoodServices', 'BadServices', 'CodeExt', 'script:SigCache'
@@ -182,6 +182,23 @@ if (Get-AutoAnswer "Decode the URL-encoded text in $fd\g.txt") { throw 'non-prin
 Set-Content "$fd\b.txt" 'c2VjcmV0' -NoNewline
 if ((Get-AutoAnswer "Decode the note the owner of the company left in $fd\b.txt") -ne 'secret') { throw 'owner check ran before decode' }
 if (Get-AutoAnswer "What URL does the script in $fd\u.txt contact?") { throw 'bare word URL triggered a decode' }
+# Real CyberPatriot hash questions: RIPEMD-160 / SHA-512 (Windows PowerShell 5.1 Get-FileHash has both).
+$want = (Get-FileHash "$fd\o.txt" -Algorithm RIPEMD160).Hash.ToLower()
+if ((Get-AutoAnswer "What is the RIPEMD-160 sum of $fd\o.txt?") -ne $want) { throw 'RIPEMD-160 not answered' }
+if ((Get-AutoAnswer "What is the SHA512 hash of $fd\o.txt?") -ne (Get-FileHash "$fd\o.txt" -Algorithm SHA512).Hash.ToLower()) { throw 'SHA-512 not answered' }
+# Only a file name in the question ("the RIPEMD-160 sum of nina.jpg"): found when it is the only file with that name.
+$rr = Join-Path $env:SystemDrive\ 'cp-fq-roots'; Remove-Item $rr -Recurse -Force -ErrorAction SilentlyContinue   # not under %TEMP%: AppData is never searched
+function Get-ScanRoots { @($rr) }
+New-Item -ItemType Directory -Force "$rr\Users\nina\Pictures", "$rr\a", "$rr\b" | Out-Null
+Set-Content "$rr\Users\nina\Pictures\nina.jpg" 'img' -NoNewline; Set-Content "$rr\a\dup.txt" '1'; Set-Content "$rr\b\dup.txt" '2'
+if ((Get-AutoAnswer 'What is the MD5 hash of nina.jpg?') -ne (Get-FileHash "$rr\Users\nina\Pictures\nina.jpg" -Algorithm MD5).Hash.ToLower()) { throw 'bare file name not found' }
+if (Get-AutoAnswer 'What is the MD5 hash of dup.txt?') { throw 'ambiguous bare file name was guessed' }
+Remove-Item $rr -Recurse -Force
+# Share questions: name vs path, and never when the share only holds the file to hash.
+function Get-NonDefaultShares { @([pscustomobject]@{ Name = 'Plots$'; Path = 'C:\Projects\Archive' }) }
+if ((Get-AutoAnswer 'One folder is shared with Everyone: Full Control under a hidden share name. What is the share name?') -ne 'Plots$') { throw 'share name' }
+if ((Get-AutoAnswer 'What is the absolute path of the directory that is being shared over the network?') -ne 'C:\Projects\Archive') { throw 'share path' }
+if ((Get-AutoAnswer "What is the SHA-256 hash of the file in the shared folder $fd\o.txt?") -ne (Get-FileHash "$fd\o.txt" -Algorithm SHA256).Hash.ToLower()) { throw 'hash question answered with a share' }
 Remove-Item $fd -Recurse -Force
 "extras: Fix gate, Firefox prefs, rot13 / url / owner answers ok"
 
