@@ -714,7 +714,7 @@ function Set-Services {
 # ==============================================================================
 # 8. Software
 # ==============================================================================
-$BadSoftware = 'wireshark|npcap|winpcap|ccleaner|nmap|zenmap|\bcain\b|john the ripper|hashcat|ophcrack|l0phtcrack|metasploit|' +
+$BadSoftware = 'wireshark|npcap|winpcap|ccleaner|nmap|zenmap|filezilla server|\bcain\b|john the ripper|hashcat|ophcrack|l0phtcrack|metasploit|' +
     'angry ip|advanced ip scanner|netstumbler|nessus|burp|hydra|netcat|ncat|aircrack|cheat engine|mimikatz|' +
     'utorrent|bittorrent|qbittorrent|vuze|frostwire|limewire|shareaza|deluge|tor browser|' +
     'teamviewer|anydesk|tightvnc|realvnc|ultravnc|ammyy|radmin|remote utilities|' +
@@ -1461,6 +1461,16 @@ function Install-Direct($Id) {
             if ($have -and -not (Test-Newer $have "$ver")) { Say "  [=] LibreOffice $have is already the latest ($ver)" DarkGreen; return $true }
             $urls = $bases | ForEach-Object { "$_$ver/win/x86_64/LibreOffice_${ver}_Win_x86-64.msi" }
             if (Install-FromUrl 'LibreOffice' $urls "$file.msi" $null 'soffice.bin' -Msi) { Ok "LibreOffice has been updated to $ver (was $have)"; return $true }
+            return $false
+        }
+        if ($Id -in 'PuTTY.PuTTY', 'PuTTY') {
+            # The official "latest" folder lists the current x64 MSI; its installer upgrades older PuTTY MSIs in place.
+            $base = 'https://the.earth.li/~sgtatham/putty/latest/w64/'
+            $msi = [regex]::Match((Invoke-WebRequest $base -UseBasicParsing -TimeoutSec 20).Content, 'putty-64bit-([\d.]+)-installer\.msi')
+            if (-not $msi.Success) { Warn 'PuTTY: could not read the latest version'; return $false }
+            $have = Get-InstalledVersion '^PuTTY'
+            if ($have -and -not (Test-Newer $have $msi.Groups[1].Value)) { Say "  [=] PuTTY $have is already the latest ($($msi.Groups[1].Value))" DarkGreen; return $true }
+            if (Install-FromUrl 'PuTTY' @("$base$($msi.Value)") "$file.msi" $null 'putty' -Msi) { Ok "PuTTY has been updated to $($msi.Groups[1].Value) (was $have)"; return $true }
             return $false
         }
         if (-not $DirectApps.ContainsKey($Id)) { return $false }

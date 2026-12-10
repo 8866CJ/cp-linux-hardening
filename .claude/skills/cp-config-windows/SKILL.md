@@ -37,7 +37,7 @@ Every value comes from the README text or the Forensics-Report evidence. Never a
 | A service the README says must stay available ("must remain operational", "staff connect with Remote Desktop", "file and printer sharing must keep working", "spooler must keep running") | `CriticalServices` | Keywords: `RDP`, `IIS`, `SMB`, `FTP`, `DNS`, `SSH`, `Print`, `WinRM`, `SNMP`, `Telnet`, `SMTP`; otherwise the exact service name. Leave out what the README does not need: an unneeded Print Spooler or Remote Registry is a scored removal. `FTP` also turns anonymous FTP logon off (named accounts only). |
 | Remote Desktop must work / must be disabled | `RemoteDesktop = 'required'` / `'off'` | `'leave'` when the README is silent. |
 | Software employees need / that must stay installed | `RequiredApps` | Part of the display name: `'VLC'`, `'Firefox'`, `'7-Zip'`, `'Notepad++'`. Include authorized tools that look like hacking tools, so they are kept. |
-| Software to be kept up to date | `UpdateApps` | winget ids: `Mozilla.Firefox`, `7zip.7zip`, `Google.Chrome`, `Mozilla.Thunderbird`, `TheDocumentFoundation.LibreOffice`, `Notepad++.Notepad++`, `OpenRocket.OpenRocket`, `WinSCP.WinSCP`. Also put the app in `RequiredApps` (uninstalling it never scores). |
+| Software to be kept up to date | `UpdateApps` | winget ids: `Mozilla.Firefox`, `7zip.7zip`, `Google.Chrome`, `Mozilla.Thunderbird`, `TheDocumentFoundation.LibreOffice`, `Notepad++.Notepad++`, `OpenRocket.OpenRocket`, `WinSCP.WinSCP`, `PuTTY.PuTTY`. Also put the app in `RequiredApps` (uninstalling it never scores). |
 | Default browser | `DefaultBrowser` | `'Chrome'`, `'Firefox'` or `'Edge'`. |
 | "Create group X and add a, b" | `Groups = @{ 'X' = @('a', 'b') }` | |
 | A folder the README says must stay shared | `Shares = @( @{ Name = 'ShareName'; Path = 'C:\Path' } )` | Also add `'SMB'`. A share with Everyone: Full Control that the README does not name stays OUT of `Shares`: removing it is the scored fix. |
@@ -49,7 +49,7 @@ Every value comes from the README text or the Forensics-Report evidence. Never a
 | "Do not install feature updates" | `InstallWindowsUpdates = $false` | `$true` installs security updates only. |
 | README needs OneDrive | `DisableOneDrive = $false` | |
 
-Leave alone: `RemoveSoftware = @()`, `RemoveFiles = @()`, `ResetPasswords = $true`, `NewPassword = ''`, `WindowsUpdateMode = 4`, `ScanRoots = @()`, `QuarantineSensitiveInShares = $true`.
+Installed programs the README does not authorize but the run cannot judge (a second browser such as LibreWolf, WinRAR, a media app): put part of the display name in `RemoveSoftware` only when the README says they are not allowed or lists the only allowed software. Leave alone: `RemoveSoftware = @()` otherwise, `RemoveFiles = @()`, `ResetPasswords = $true`, `NewPassword = ''`, `WindowsUpdateMode = 4`, `ScanRoots = @()`, `QuarantineSensitiveInShares = $true`.
 
 Never put README passwords in the file.
 
