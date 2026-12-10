@@ -286,6 +286,10 @@ function Invoke-UserAudit($admins, $users) {
         if ($u -and -not $u.Enabled -and (Ask "Authorized user '$n' is disabled - enable?" $true)) { Enable-LocalUser $n; Ok "Enabled $n" }
     }
     foreach ($b in $builtin) {
+        if ($Cfg.KeepGuest -and $b.SID.Value -match '-501$') {
+            if (-not $b.Enabled) { Enable-LocalUser $b.Name; Ok "Enabled built-in account $($b.Name) (README: guest stays enabled)" } else { Say "  [=] Guest stays enabled (README)" DarkGreen }
+            continue
+        }
         if ($b.Enabled -and $b.Name -ne $env:USERNAME) { Disable-LocalUser $b.Name; Ok "Disabled built-in account $($b.Name)" }
     }
     # Your own account is never changed automatically (an expired password at the next logon would lock the team out).
@@ -324,6 +328,7 @@ function Set-PasswordPolicy {
     }
     # Don't lock yourself out if you ARE the built-in Administrator.
     if ($me.Identity.User.Value -notmatch '-500$') { $p.EnableAdminAccount = 0 }
+    if ($Cfg.KeepGuest) { $p.EnableGuestAccount = 1 }   # README: the guest account must stay enabled
     Set-SecPolicy $p
     net accounts | Write-Host
 }
@@ -336,7 +341,7 @@ function Set-UserRights {
     $A = '*S-1-5-32-544'; $U = '*S-1-5-32-545'; $G = '*S-1-5-32-546'; $RDU = '*S-1-5-32-555'
     $LS = '*S-1-5-19'; $NS = '*S-1-5-20'; $SVC = '*S-1-5-6'; $DWM = '*S-1-5-90-0'
     $WDI = '*S-1-5-80-3139157870-2983391045-3678747466-658725712-1809340420'
-    Set-SecPolicy -Section 'Privilege Rights' @{
+    $r = @{
         SeTrustedCredManAccessPrivilege = '';           SeNetworkLogonRight = "$A,$U"
         SeTcbPrivilege = '';                            SeIncreaseQuotaPrivilege = "$A,$LS,$NS"
         SeInteractiveLogonRight = "$A,$U";              SeRemoteInteractiveLogonRight = "$A,$RDU"
@@ -357,6 +362,10 @@ function Set-UserRights {
         SeAssignPrimaryTokenPrivilege = "$LS,$NS";      SeRestorePrivilege = $A
         SeShutdownPrivilege = "$A,$U";                  SeTakeOwnershipPrivilege = $A
     }
+    if ($Cfg.KeepGuest) {   # README: guest stays enabled - it must still be able to log on at this machine (not over the network)
+        $r.SeInteractiveLogonRight = "$A,$U,$G"; $r.SeDenyInteractiveLogonRight = ''
+    }
+    Set-SecPolicy -Section 'Privilege Rights' $r
     Info 'Check secpol.msc > User Rights Assignment. Remote Desktop Users can still RDP; Everyone was removed from network access.'
 }
 
@@ -1015,13 +1024,14 @@ function Invoke-Review {
 # ==============================================================================
 # 11. Windows features
 # ==============================================================================
+$WantFeatures = @()
 $BadFeatures = 'SMB1Protocol', 'SMB1Protocol-Client', 'SMB1Protocol-Server', 'TelnetClient', 'TFTP', 'SimpleTCP',
                'MicrosoftWindowsPowerShellV2Root', 'MicrosoftWindowsPowerShellV2', 'Internet-Explorer-Optional-amd64',
                'IIS-WebServerRole', 'IIS-WebServer', 'IIS-FTPServer', 'IIS-FTPSvc', 'WorkFolders-Client', 'Printing-Foundation-LPDPrintService',
                'TelnetServer', 'SNMP', 'WMISnmpProvider', 'RasRip', 'ServicesForNFS-ClientOnly', 'ClientForNFS-Infrastructure', 'NFS-Administration'
 
 # Runs Disable-BadFeatures in its own window, with this session's (possibly README-edited) feature list.
-function Start-FeatureRemoval { Start-InNewWindow 'Windows features' "`$BadFeatures = $(ConvertTo-PSList $BadFeatures); Disable-BadFeatures" }
+function Start-FeatureRemoval { Start-InNewWindow 'Windows features' "`$BadFeatures = $(ConvertTo-PSList $BadFeatures); `$WantFeatures = @($(ConvertTo-PSList @($WantFeatures | Where-Object { $_ }))); Disable-BadFeatures" }
 
 function Disable-BadFeatures {
     Info 'Reading optional features (takes a moment)...'
@@ -1030,7 +1040,15 @@ function Disable-BadFeatures {
         Disable-WindowsOptionalFeature -Online -FeatureName $_.FeatureName -NoRestart -WarningAction SilentlyContinue | Out-Null
         Ok "Disabled feature $($_.FeatureName)"
     }
-    Info 'Reboot to finish feature removal.'
+    # Features the README requires (Internet Explorer): turn them on if they are off.
+    foreach ($f in @($WantFeatures | Where-Object { $_ })) {
+        $st = Get-WindowsOptionalFeature -Online -FeatureName $f -ErrorAction SilentlyContinue
+        if (-not $st) { Warn "README needs feature $f but this Windows does not offer it - install it by hand"; continue }
+        if ($st.State -eq 'Enabled') { Say "  [=] $f stays on (README)" DarkGreen; continue }
+        Enable-WindowsOptionalFeature -Online -FeatureName $f -All -NoRestart -WarningAction SilentlyContinue | Out-Null
+        Ok "Enabled feature $f (README requires it; reboot to finish)"
+    }
+    Info 'Reboot to finish feature changes.'
 }
 
 # ==============================================================================
@@ -1545,7 +1563,7 @@ function Use-CpConfig($Path) {
         ForensicsDone = $false; ResetPasswords = $true; NewPassword = ''
         RemoveSoftware = @(); RemoveFiles = @(); ScanRoots = @(); KeepPaths = @()
         WindowsUpdateMode = 4; InstallWindowsUpdates = $false; DisableOneDrive = $true
-        QuarantineSensitiveInShares = $true; KeepPasswords = @(); ChangeAtLogon = @(); ForensicsAnswers = @{}
+        QuarantineSensitiveInShares = $true; KeepPasswords = @(); ChangeAtLogon = @(); ForensicsAnswers = @{}; KeepGuest = $false
         Fix = @(); RemoveRootCerts = @(); LegalNoticeText = ''
     }
     foreach ($k in @($c.Keys)) {
@@ -1558,6 +1576,11 @@ function Use-CpConfig($Path) {
     if (-not $d.Groups) { $d.Groups = @{} }
     $script:Cfg = $d; $script:CfgPath = "$Path"
     foreach ($s in $d.CriticalServices) { Protect-Service $s }
+    # README requires Internet Explorer: keep its Windows feature (and the features window turns it on if it is off).
+    if (@($d.RequiredApps) -match '(?i)internet explorer|^IE$') {
+        $script:BadFeatures = @($script:BadFeatures | Where-Object { $_ -notmatch '^Internet-Explorer' })
+        $script:WantFeatures = @('Internet-Explorer-Optional-amd64')
+    }
     if ($d.Shares.Count) { Protect-Service 'smb' }
     $shareNames = @($d.Shares | ForEach-Object { $_.Name }) + $d.KeepShares | Where-Object { $_ }
     if ($shareNames) {

@@ -38,6 +38,8 @@ Every value comes from the README text or the Forensics-Report evidence. Never a
 | Remote Desktop must work / must be disabled | `RemoteDesktop = 'required'` / `'off'` | `'leave'` when the README is silent. |
 | Software employees need / that must stay installed | `RequiredApps` | Part of the display name: `'VLC'`, `'Firefox'`, `'7-Zip'`, `'Notepad++'`. Include authorized tools that look like hacking tools, so they are kept. |
 | Software to be kept up to date | `UpdateApps` | winget ids: `Mozilla.Firefox`, `7zip.7zip`, `Google.Chrome`, `Mozilla.Thunderbird`, `TheDocumentFoundation.LibreOffice`, `Notepad++.Notepad++`, `OpenRocket.OpenRocket`, `WinSCP.WinSCP`, `PuTTY.PuTTY`. Also put the app in `RequiredApps` (uninstalling it never scores). |
+| "The guest account must be enabled" | `KeepGuest = $true` | Rare. Otherwise Guest is always disabled. |
+| "Internet Explorer must be available / installed" | `RequiredApps` += `'Internet Explorer'` | Keeps (and turns on) the IE feature, which is otherwise removed. |
 | Default browser | `DefaultBrowser` | `'Chrome'`, `'Firefox'` or `'Edge'`. |
 | "Create group X and add a, b" | `Groups = @{ 'X' = @('a', 'b') }` | |
 | A folder the README says must stay shared | `Shares = @( @{ Name = 'ShareName'; Path = 'C:\Path' } )` | Also add `'SMB'`. A share with Everyone: Full Control that the README does not name stays OUT of `Shares`: removing it is the scored fix. |
