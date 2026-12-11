@@ -1727,7 +1727,10 @@ $CodeExt = '.exe', '.com', '.bat', '.cmd', '.ps1', '.vbs', '.js', '.wsf', '.jar'
 $GamePattern = 'minesweeper|solitaire|freecell|pinball|space ?cadet|mahjong|\bchess|\bcheckers\b|backgammon|sudoku|tetris|pac-?man|\bdoom\b|\bquake\b|freeciv|\bgames?\b|' +
     '\bsteam(apps|library)?\b|epic ?games|\bitch(\.io)?\b|gog ?galaxy|battle\.net|riot ?games|valorant|league of legends|fortnite|minecraft|roblox|' +
     'among ?us|terraria|stardew|counter-?strike|\bcs ?go\b|\bgta\b|candy ?crush|angry birds|plants vs|bejeweled|zuma|supertux|wesnoth|openttd|nethack|' +
-    '\bpong\b|asteroids|space invaders|\b2048\b|\bfruit ninja|\bcivilization\b|clash of clans|\bhearts\b|\bflappy'
+    '\bpong\b|asteroids|space invaders|\b2048\b|\bfruit ninja|\bcivilization\b|clash of clans|\bhearts\b|\bflappy|' +
+    # Casual/portable games dropped in Downloads or Desktop folders.
+    'bubble ?(pop|shooter|blast|witch|bobble)|\bjigsaw\b|\barcade\b|\bpoker\b|blackjack|\bcasino\b|\bslot ?machine|\bpinochle\b|' +
+    '\bmatch ?3\b|zombie|\bsnake ?game|word ?search|crossword|\bpuzzle ?(quest|game|league)|racing ?(legends|game|rivals)|\bkart\b'
 $RemoteToolPattern = 'teamviewer|anydesk|tightvnc|realvnc|ultravnc|\bvnc|ammyy|radmin|remote utilities|rustdesk|splashtop|logmein|screenconnect|' +
     '\bhfs\b|http file server|netcat|ncat|\bnc(64)?\.exe'
 $DefaultProgramDirs = '^(Common Files|Internet Explorer|Microsoft.*|ModifiableWindowsApps|MSBuild|Reference Assemblies|Windows.*|Uninstall Information|' +
