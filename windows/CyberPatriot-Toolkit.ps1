@@ -973,9 +973,10 @@ function Invoke-Review {
     $nc = '^(nc|nc64|ncat|netcat|socat)$'; $sig = @{}
     $procs = Get-Process | Where-Object { ($_.Path -and $_.Path -notmatch '\\Windows Defender\\|CyberPatriot|CCSClient|Bluefire') -or $_.ProcessName -match $nc } | ForEach-Object {
         $bad = $_.ProcessName -match $nc
-        if (-not $bad -and $_.Path -match '^C:\\Windows\\') {
-            if (-not $sig.ContainsKey($_.Path)) { $sig[$_.Path] = "$((Get-AuthenticodeSignature -LiteralPath $_.Path -ErrorAction SilentlyContinue).Status)" }
-            if ($sig[$_.Path] -eq 'Valid') { return }   # signed Windows binary
+        $path = "$($_.Path)"   # read once: Path is looked up on each access and is empty once the process has exited
+        if (-not $bad -and $path -match '^C:\\Windows\\') {
+            if (-not $sig.ContainsKey($path)) { $sig[$path] = "$((Get-AuthenticodeSignature -LiteralPath $path -ErrorAction SilentlyContinue).Status)" }
+            if ($sig[$path] -eq 'Valid') { return }   # signed Windows binary
             $bad = $true
         }
         $_ | Add-Member NoteProperty Bad $bad -PassThru
