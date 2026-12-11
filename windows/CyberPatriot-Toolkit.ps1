@@ -110,6 +110,19 @@ function Select-Items($Items, [scriptblock]$Label, [scriptblock]$AutoPick = { $f
     $idx | Where-Object { $_ -ge 0 -and $_ -lt $Items.Count } | Sort-Object -Unique | ForEach-Object { $Items[$_] }
 }
 
+# Run $Do again after a short pause when DISM/COM reports it is busy serving another caller (0x80010108 RPC_E_DISCONNECTED,
+# 0x800106ba, 0x800f0827 pending servicing operation, "busy"). Any other error, or the last try, is rethrown.
+function Invoke-WithRetry([scriptblock]$Do, [string]$What, [int]$Tries = 4, [int]$WaitSec = 10) {
+    for ($i = 1; ; $i++) {
+        try { return (& $Do) } catch {
+            $m = $_.Exception.Message.Trim()
+            if ($i -ge $Tries -or $m -notmatch '0x80010108|0x800106ba|0x800f0827|busy') { throw }
+            Warn "$What failed ($m) - retrying in $($WaitSec * $i) s ($i/$Tries)"
+            Start-Sleep ($WaitSec * $i)
+        }
+    }
+}
+
 function Set-Reg($Path, $Name, $Value, $Label, $Type = 'DWord') {
     $Desired.Add([pscustomobject]@{ Kind = 'reg'; Path = "$Path"; Name = $Name; Value = "$Value"; Type = $Type; Label = $(if ($Label) { $Label } else { "$Name = $Value" }) })
     try {
@@ -528,7 +541,8 @@ function Set-Protection {
 
     Head 'Microsoft Defender'
     if ($OS.ProductType -ne 1 -and (Get-Command Get-WindowsFeature -ErrorAction SilentlyContinue)) {
-        $f = Get-WindowsFeature Windows-Defender -ErrorAction SilentlyContinue
+        # DISM refuses a second caller (0x80010108) while the Windows features window works: retry, and never let it stop this step.
+        $f = try { Invoke-WithRetry { Get-WindowsFeature Windows-Defender -ErrorAction Stop } 'Reading the Windows-Defender feature' } catch { Warn "Could not read the Windows-Defender feature: $($_.Exception.Message.Trim())"; $null }
         if ($f -and -not $f.Installed -and (Ask 'Microsoft Defender Antivirus is not installed - install it (needs a restart)?' $true)) {
             Install-WindowsFeature Windows-Defender | Out-Null
             Ok 'Installed Microsoft Defender Antivirus - reboot, then run option 5 again'
@@ -1041,10 +1055,14 @@ function Start-FeatureRemoval { Start-InNewWindow 'Windows features' "`$BadFeatu
 
 function Disable-BadFeatures {
     Info 'Reading optional features (takes a moment)...'
-    $on = Get-WindowsOptionalFeature -Online | Where-Object { $_.State -eq 'Enabled' -and $_.FeatureName -in $BadFeatures }
+    # DISM serves one caller at a time (0x80010108 when the main run asks at the same moment): retry instead of giving up.
+    $on = Invoke-WithRetry { Get-WindowsOptionalFeature -Online -ErrorAction Stop } 'Reading optional features' | Where-Object { $_.State -eq 'Enabled' -and $_.FeatureName -in $BadFeatures }
     Select-Items $on { $_.FeatureName } { $true } | ForEach-Object {
-        Disable-WindowsOptionalFeature -Online -FeatureName $_.FeatureName -NoRestart -WarningAction SilentlyContinue | Out-Null
-        Ok "Disabled feature $($_.FeatureName)"
+        $name = $_.FeatureName
+        try {
+            Invoke-WithRetry { Disable-WindowsOptionalFeature -Online -FeatureName $name -NoRestart -WarningAction SilentlyContinue -ErrorAction Stop | Out-Null } "Disabling feature $name"
+            Ok "Disabled feature $name"
+        } catch { Warn "Could not disable feature ${name}: $($_.Exception.Message.Trim())" }
     }
     # Features the README requires (Internet Explorer): turn them on if they are off.
     foreach ($f in @($WantFeatures | Where-Object { $_ })) {
