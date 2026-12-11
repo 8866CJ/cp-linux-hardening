@@ -1625,6 +1625,12 @@ function Protect-Service($s) {
     }
 }
 
+# $true when the config needs the Server service: a README share, or a critical service that is file or printer
+# sharing (stopping LanmanServer also ends printer sharing, so printing / the spooler count too).
+function Test-SharingNeeded($C) {
+    [bool](@($C.Shares | Where-Object { $_ }).Count -or (@($C.CriticalServices) -match '(?i)smb|file.*shar|printer.*shar|lanmanserver|^server$|spool|print'))
+}
+
 function Use-CpConfig($Path) {
     $c = Import-PowerShellDataFile -LiteralPath $Path -ErrorAction Stop
     $d = @{
@@ -1658,7 +1664,7 @@ function Use-CpConfig($Path) {
         '^(leave|$)' { 'leave'; break }
         default { Warn "config: FileSharing '$_' is not required / off / leave - leaving file sharing as it is"; 'leave' }
     }
-    if ($d.FileSharing -eq 'off' -and ($d.Shares.Count -or @($d.CriticalServices) -match '^(smb|file sharing|file server|LanmanServer)$')) {
+    if ($d.FileSharing -eq 'off' -and (Test-SharingNeeded $d)) {
         Warn "config: FileSharing = 'off' but Shares / CriticalServices need SMB - keeping file sharing"; $d.FileSharing = 'leave'
     }
     $script:Cfg = $d; $script:CfgPath = "$Path"
