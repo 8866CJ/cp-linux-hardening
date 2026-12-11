@@ -624,6 +624,22 @@ function Set-RemoteAccess($Rdp) {
     Set-Reg $rdp MinEncryptionLevel 3 'RDP encryption: high'
 }
 
+# README says nothing is shared from this machine: stop and disable the Server service (LanmanServer) and unbind
+# File and Printer Sharing. Never on a domain controller (SYSVOL/NETLOGON need it).
+function Set-FileSharing($Mode) {
+    if ("$Mode" -ne 'off') { return }
+    if ($IsDC) { Warn 'FileSharing = off ignored on a domain controller (SYSVOL/NETLOGON need the Server service)'; return }
+    # Shares can only be removed while the Server service runs: remove the non-default ones first.
+    @(try { Get-SmbShare -ErrorAction Stop } catch { }) | Where-Object { $_.Name -notmatch $KeepShares } | ForEach-Object {
+        Remove-SmbShare -Name $_.Name -Force -ErrorAction SilentlyContinue; Ok "Removed share $($_.Name) ($($_.Path))"
+    }
+    Stop-Service LanmanServer -Force -ErrorAction SilentlyContinue
+    Set-Service LanmanServer -StartupType Disabled -ErrorAction SilentlyContinue
+    Disable-NetAdapterBinding -Name * -ComponentID ms_server -ErrorAction SilentlyContinue
+    if ((Get-Service LanmanServer -ErrorAction SilentlyContinue).Status -eq 'Running') { Warn 'Server service (LanmanServer) would not stop' }
+    else { Ok 'File sharing off (README): Server service stopped and disabled, File and Printer Sharing unbound' }
+}
+
 # ==============================================================================
 # 7. Services
 # ==============================================================================
@@ -965,7 +981,8 @@ function Get-AccessibilityFakes {
 }
 function Invoke-Review {
     Head 'Non-default SMB shares'
-    Select-Items (Get-SmbShare | Where-Object { $_.Name -notmatch $KeepShares }) { "$($_.Name) -> $($_.Path)" } { $true } |
+    # The Server service may be off (FileSharing = 'off'): no shares then, and the rest of the review still runs.
+    Select-Items (@(try { Get-SmbShare -ErrorAction Stop } catch { }) | Where-Object { $_.Name -notmatch $KeepShares }) { "$($_.Name) -> $($_.Path)" } { $true } |
         ForEach-Object { Remove-SmbShare -Name $_.Name -Force; Ok "Removed share $($_.Name)" }
 
     # !! = netcat by name, or an UNSIGNED program running from C:\Windows (renamed netcat, e.g. System32\mfc.exe).
@@ -1466,15 +1483,19 @@ function Test-Newer($Have, $Latest) {
     } catch { $true }
 }
 # Downloads from the first URL that works (mirrors fail: LibreOffice gave a 502 on the VM), runs the installer silently.
-function Install-FromUrl($Label, [string[]]$Urls, $File, $Arguments, $Proc, [switch]$Msi) {
-    $got = $false
+function Install-FromUrl($Label, [string[]]$Urls, $File, $Arguments, $Proc, [switch]$Msi, [switch]$Reuse) {
+    $got = $Reuse -and (Test-Path -LiteralPath $File)
     foreach ($u in $Urls) {
+        if ($got) { break }
         try { Info "Downloading $u"; Get-Download $u $File 600; $got = $true; break } catch { Warn "${Label}: $($_.Exception.Message) - trying the next source" }
     }
     if (-not $got) { return $false }
     if ($Proc) { Get-Process $Proc -ErrorAction SilentlyContinue | Stop-Process -Force }
     $p = if ($Msi) { Start-Process msiexec.exe "/i `"$File`" /qn /norestart" -PassThru } else { Start-Process $File $Arguments -PassThru }
-    if (-not $p.WaitForExit(600000)) { $p | Stop-Process -Force; Warn "${Label}: installer ran for over 10 minutes - stopped"; return $false }
+    # A big MSI upgrade (LibreOffice: remove the old version, install the new) takes over 10 minutes on a slow VM.
+    # Stopping msiexec.exe does not stop the Windows Installer service anyway, so wait up to 25 minutes.
+    $mins = if ($Msi) { 25 } else { 10 }
+    if (-not $p.WaitForExit($mins * 60000)) { $p | Stop-Process -Force; Warn "${Label}: installer ran for over $mins minutes - stopped"; return $false }
     if ($p.ExitCode -notin 0, 3010) { Warn "${Label}: installer exit code $($p.ExitCode)"; return $false }
     $true
 }
@@ -1521,6 +1542,13 @@ function Install-Direct($Id) {
             if ($have -and -not (Test-Newer $have "$ver")) { Say "  [=] LibreOffice $have is already the latest ($ver)" DarkGreen; return $true }
             $urls = $bases | ForEach-Object { "$_$ver/win/x86_64/LibreOffice_${ver}_Win_x86-64.msi" }
             if (Install-FromUrl 'LibreOffice' $urls "$file.msi" $null 'soffice.bin' -Msi) { Ok "LibreOffice has been updated to $ver (was $have)"; return $true }
+            # A failed upgrade (Windows Installer error 1316 / 1603) can remove the old version and roll back the new one:
+            # the README's LibreOffice would be gone. Install the downloaded package again, now as a fresh install.
+            if (-not (Get-InstalledVersion '^LibreOffice \d')) {
+                Warn 'LibreOffice upgrade failed and left no LibreOffice installed - installing it fresh'
+                if (Install-FromUrl 'LibreOffice' $urls "$file.msi" $null 'soffice.bin' -Msi -Reuse) { Ok "LibreOffice $ver installed fresh (the upgrade from $have failed)"; return $true }
+                Warn 'LibreOffice is NOT installed now - the README needs it: install it by hand from libreoffice.org'
+            }
             return $false
         }
         if ($Id -in 'PuTTY.PuTTY', 'PuTTY') {
@@ -1601,7 +1629,7 @@ function Use-CpConfig($Path) {
     $c = Import-PowerShellDataFile -LiteralPath $Path -ErrorAction Stop
     $d = @{
         Admins = @(); Users = @(); CriticalServices = @(); RequiredApps = @(); UpdateApps = @()
-        DefaultBrowser = ''; RemoteDesktop = 'leave'; Groups = @{}; Shares = @(); KeepShares = @()
+        DefaultBrowser = ''; RemoteDesktop = 'leave'; FileSharing = 'leave'; Groups = @{}; Shares = @(); KeepShares = @()
         ForensicsDone = $false; ResetPasswords = $true; NewPassword = ''
         RemoveSoftware = @(); RemoveFiles = @(); ScanRoots = @(); KeepPaths = @()
         WindowsUpdateMode = 4; InstallWindowsUpdates = $false; DisableOneDrive = $true
@@ -1616,6 +1644,23 @@ function Use-CpConfig($Path) {
         $d[$k] = @($d[$k] | Where-Object { $_ })
     }
     if (-not $d.Groups) { $d.Groups = @{} }
+    # RemoteDesktop takes required / off / leave; also accept the obvious words (disabled, no, false, enabled, yes, true).
+    $d.RemoteDesktop = switch -Regex ("$($d.RemoteDesktop)".Trim()) {
+        '^(req|y|enabl|true|on$|keep)' { 'required'; break }
+        '^(off|n|disabl|false|remov|stop)' { 'off'; break }
+        '^(leave|$)' { 'leave'; break }
+        default { Warn "config: RemoteDesktop '$_' is not required / off / leave - leaving Remote Desktop as it is"; 'leave' }
+    }
+    # FileSharing = 'off' when the README says the machine shares nothing ("does not use file sharing"): the Server service goes.
+    $d.FileSharing = switch -Regex ("$($d.FileSharing)".Trim()) {
+        '^(req|y|enabl|true|on$|keep)' { 'required'; break }
+        '^(off|n|disabl|false|remov|stop)' { 'off'; break }
+        '^(leave|$)' { 'leave'; break }
+        default { Warn "config: FileSharing '$_' is not required / off / leave - leaving file sharing as it is"; 'leave' }
+    }
+    if ($d.FileSharing -eq 'off' -and ($d.Shares.Count -or @($d.CriticalServices) -match '^(smb|file sharing|file server|LanmanServer)$')) {
+        Warn "config: FileSharing = 'off' but Shares / CriticalServices need SMB - keeping file sharing"; $d.FileSharing = 'leave'
+    }
     $script:Cfg = $d; $script:CfgPath = "$Path"
     foreach ($s in $d.CriticalServices) { Protect-Service $s }
     # README requires Internet Explorer: keep its Windows feature (and the features window turns it on if it is off).
@@ -2282,6 +2327,7 @@ function Invoke-FinalCheck {
     [void](Wait-Wmi)
     Test-Desired
     if ("$($Cfg.RemoteDesktop)" -match '^(off|n)' -and (Get-Service TermService -ErrorAction SilentlyContinue).Status -eq 'Running') { Warn 'Remote Desktop service still running but the README does not need it   fix: Stop-Service TermService -Force; Set-Service TermService -StartupType Disabled' }
+    if ("$($Cfg.FileSharing)" -eq 'off' -and (Get-Service LanmanServer -ErrorAction SilentlyContinue).Status -eq 'Running') { Warn 'Server service still running but the README says nothing is shared   fix: Stop-Service LanmanServer -Force; Set-Service LanmanServer -StartupType Disabled' }
     $wmi = @(Get-WmiPersistence)
     if ($wmi) { Warn "WMI subscriptions still present: $(($wmi | ForEach-Object { "$($_.Kind) $($_.Name)" }) -join '; ')" }
     if (Test-Path $AppCmd) {
