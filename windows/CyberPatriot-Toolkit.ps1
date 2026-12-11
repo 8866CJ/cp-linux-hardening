@@ -555,7 +555,7 @@ function Set-Protection {
         Set-MpPreference -DisableRealtimeMonitoring $false -DisableBehaviorMonitoring $false -DisableIOAVProtection $false `
             -DisableScriptScanning $false -PUAProtection Enabled -MAPSReporting Advanced -ErrorAction SilentlyContinue
         Ok 'Defender real-time / behavior / PUA protection on'
-        $p = Get-MpPreference
+        $p = Invoke-WithRetry { Get-MpPreference -ErrorAction Stop } 'Reading Defender settings'   # busy (0x800106ba) while the Defender update window runs
         $ex = foreach ($t in 'Path', 'Process', 'Extension') { foreach ($v in $p."Exclusion$t") { if ($v) { [pscustomobject]@{ Type = $t; Value = $v } } } }
         # The scoring engine lives in C:\CyberPatriot - removing its exclusion can break the image.
         $ex | Where-Object { $_.Value -match 'CyberPatriot|CCSClient|Bluefire' } | ForEach-Object { Say "  [=] Keeping exclusion $($_.Value) (scoring engine)" DarkGreen }
@@ -998,12 +998,12 @@ function Invoke-Review {
             if ($sig[$path] -eq 'Valid') { return }   # signed Windows binary
             $bad = $true
         }
-        $_ | Add-Member NoteProperty Bad $bad -PassThru
+        $_ | Add-Member NoteProperty Bad $bad -PassThru | Add-Member NoteProperty FilePath $path -PassThru
     } | Sort-Object ProcessName
     Select-Items $procs { "{0}{1,-28} pid {2,-6} {3}" -f $(if ($_.Bad) { '!! ' } else { '' }), $_.ProcessName, $_.Id, $_.Path } { $_.Bad -and (CanDestroy) } |
         ForEach-Object {
             Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue; Ok "Killed process $($_.ProcessName) ($($_.Id))"
-            if ($_.Bad -and $_.Path) { Start-Sleep -Milliseconds 300; Move-ToQuarantine $_.Path }
+            if ($_.Bad -and $_.FilePath) { Start-Sleep -Milliseconds 300; Move-ToQuarantine $_.FilePath }   # Path is empty once the process is killed
         }
 
     Head 'Run / RunOnce registry entries'
