@@ -729,6 +729,8 @@ function Set-Services {
         if ($stopping) { Start-Sleep -Milliseconds 500 }
     }
     foreach ($n in $stopping) { Stop-Service $n -Force -ErrorAction SilentlyContinue; $st = (Get-Service $n -ErrorAction SilentlyContinue).Status; if ($st -and $st -ne 'Stopped') { Warn "Service $n is disabled but still $st" } }
+    # FTP server installed but not needed: its service is off now; anonymous logon goes off too.
+    if ((Get-Service ftpsvc -ErrorAction SilentlyContinue) -and 'ftpsvc' -notin $GoodServices) { Disable-FtpAnonymous | Out-Null }
     Head 'Remote management / polling agents (README: company uses none)'
     Select-Items (Get-CimInstance Win32_Service | Where-Object { "$($_.Name) $($_.DisplayName) $($_.PathName)" -match $RmmPattern }) { "$($_.Name)  ($($_.DisplayName))  $($_.State)" } { $true } |
         ForEach-Object {
@@ -2107,17 +2109,27 @@ function Set-DnsHardening {
     }
 }
 
+# Anonymous FTP logon off at the site defaults and on every FTP site. Also when FTP is not needed and its service is
+# disabled: an installed FTP server that allows anonymous logon is still a finding. Returns the FTP site names.
+function Disable-FtpAnonymous {
+    if (-not (Test-Path $AppCmd)) { return @() }
+    Invoke-AppCmd 'FTP site defaults: anonymous logon off' set config /section:system.applicationHost/sites '/siteDefaults.ftpServer.security.authentication.anonymousAuthentication.enabled:false' /commit:apphost
+    $sites = @(& $AppCmd list site | ForEach-Object { if ($_ -match '^SITE "([^"]+)".*bindings:[^)]*\bftp/') { $matches[1] } })
+    foreach ($s in $sites) {
+        Invoke-AppCmd "FTP site '$s': anonymous logon off" set config /section:system.applicationHost/sites "/[name='$s'].ftpServer.security.authentication.anonymousAuthentication.enabled:false" /commit:apphost
+    }
+    $sites
+}
+
 # FTP the README needs: keep it running, but only named accounts may log on (anonymous off, basic on), on every FTP site.
 function Set-FtpSecurity {
     if (-not (Test-Path $AppCmd)) { Warn 'FTP is critical but IIS (appcmd.exe) is missing'; return }
     sc.exe config ftpsvc start= auto | Out-Null; Start-Service ftpsvc -ErrorAction SilentlyContinue
     if ((Get-Service ftpsvc -ErrorAction SilentlyContinue).Status -eq 'Running') { Ok 'FTP service (ftpsvc) automatic and running' } else { Warn 'ftpsvc is not running - check services.msc' }
     Enable-NetFirewallRule -DisplayGroup 'FTP Server' -ErrorAction SilentlyContinue
-    Invoke-AppCmd 'FTP site defaults: anonymous logon off' set config /section:system.applicationHost/sites '/siteDefaults.ftpServer.security.authentication.anonymousAuthentication.enabled:false' /commit:apphost
-    $sites = @(& $AppCmd list site | ForEach-Object { if ($_ -match '^SITE "([^"]+)".*bindings:[^)]*\bftp/') { $matches[1] } })
+    $sites = Disable-FtpAnonymous
     if (-not $sites) { Info 'No FTP site found in IIS' }
     foreach ($s in $sites) {
-        Invoke-AppCmd "FTP site '$s': anonymous logon off" set config /section:system.applicationHost/sites "/[name='$s'].ftpServer.security.authentication.anonymousAuthentication.enabled:false" /commit:apphost
         Invoke-AppCmd "FTP site '$s': basic (named account) logon on" set config /section:system.applicationHost/sites "/[name='$s'].ftpServer.security.authentication.basicAuthentication.enabled:true" /commit:apphost
         Info "FTP site '$s' authorization rules: $((& $AppCmd list config "$s" /section:system.ftpServer/security/authorization) -join ' ')"
     }
