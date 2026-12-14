@@ -231,7 +231,10 @@ function Sync-Group($g, $want, $keep = @()) {
 # 1. Users
 # ==============================================================================
 function Invoke-UserAudit($admins, $users) {
-    if ($IsDC) { Warn 'Domain controller: manage users with Active Directory Users and Computers (dsa.msc).'; return }
+    if ($IsDC) {
+        if (Get-Command Invoke-DomainUserAudit -ErrorAction SilentlyContinue) { Invoke-DomainUserAudit $admins $users } else { Warn 'Domain controller: manage users with Active Directory Users and Computers (dsa.msc).' }
+        return
+    }
     Head 'Current local users'
     Get-LocalUser | Format-Table Name, Enabled, PasswordRequired, PasswordExpires, LastLogon, Description -AutoSize | Out-String -Width 220 | Write-Host
     Info "Administrators: $((Get-GroupMembers $AdminGrp) -join ', ')"
@@ -332,7 +335,8 @@ function Edit-Groups {
 # 3. Password + lockout policy
 # ==============================================================================
 function Set-PasswordPolicy {
-    if ($IsDC) { Warn 'DC: domain policy (gpmc.msc > Default Domain Policy) overrides this. Applying locally anyway.' }
+    # A domain controller takes its password and lockout policy from the domain, not from the local template.
+    if ($IsDC) { if (Get-Command Set-DomainPasswordPolicy -ErrorAction SilentlyContinue) { Set-DomainPasswordPolicy } else { Warn 'DC: set the password policy in gpmc.msc > Default Domain Policy.' } }
     $p = @{
         MinimumPasswordAge    = 1;  MaximumPasswordAge = 60; MinimumPasswordLength = 14
         PasswordComplexity    = 1;  PasswordHistorySize = 24; ClearTextPassword = 0
@@ -350,7 +354,8 @@ function Set-PasswordPolicy {
 # 16. User rights assignment
 # ==============================================================================
 function Set-UserRights {
-    if ($IsDC) { Warn 'Domain controller: set these in gpmc.msc (Default Domain Controllers Policy) instead.'; return }
+    # On a domain controller the Default Domain Controllers Policy owns user rights and puts its own back at every refresh.
+    if ($IsDC) { if (Get-Command Set-DcUserRights -ErrorAction SilentlyContinue) { Set-DcUserRights } else { Warn 'Domain controller: set these in gpmc.msc (Default Domain Controllers Policy) instead.' }; return }
     $A = '*S-1-5-32-544'; $U = '*S-1-5-32-545'; $G = '*S-1-5-32-546'; $RDU = '*S-1-5-32-555'
     $LS = '*S-1-5-19'; $NS = '*S-1-5-20'; $SVC = '*S-1-5-6'; $DWM = '*S-1-5-90-0'
     $WDI = '*S-1-5-80-3139157870-2983391045-3678747466-658725712-1809340420'
@@ -470,7 +475,7 @@ function Set-SecurityOptions {
         @($lsa, 'UseMachineId', 1, 'LocalSystem uses computer identity for NTLM'),
         @("$lsa\MSV1_0", 'allownullsessionfallback', 0, 'LocalSystem NULL session fallback: disabled'),
         @("$lsa\pku2u", 'AllowOnlineID', 0, 'PKU2U online identities: disabled'),
-        @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System\Kerberos\Parameters', 'SupportedEncryptionTypes', 2147483644, 'Kerberos: RC4, AES128, AES256, future types'),
+        @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System\Kerberos\Parameters', 'SupportedEncryptionTypes', 2147483640, 'Kerberos: AES128, AES256 and future types only (no DES, no RC4)'),
         @('HKLM:\SYSTEM\CurrentControlSet\Services\LDAP', 'LDAPClientIntegrity', 1, 'LDAP client signing: negotiate'),
         @("$lsa\MSV1_0", 'NTLMMinClientSec', 537395200, 'NTLM SSP clients: require NTLMv2 + 128-bit'),
         @("$lsa\MSV1_0", 'NTLMMinServerSec', 537395200, 'NTLM SSP servers: require NTLMv2 + 128-bit'),
@@ -522,6 +527,7 @@ function Set-SecurityOptions {
         Set-Reg $srv DisableCompression 1 'SMB compression disabled'
     }
     Info 'Some options apply after reboot / re-login.'
+    if ($IsDC -and (Get-Command Set-DcSecurity -ErrorAction SilentlyContinue)) { Head 'Domain controller security options'; Set-DcSecurity }
 }
 
 # ==============================================================================
@@ -548,6 +554,7 @@ function Set-Protection {
             Ok 'Installed Microsoft Defender Antivirus - reboot, then run option 5 again'
         }
     }
+    [void](Remove-BadPolEntries 'Defender')
     Remove-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows Defender' -Name DisableAntiSpyware, DisableAntiVirus -ErrorAction SilentlyContinue
     Remove-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows Defender\Real-Time Protection' -Name DisableRealtimeMonitoring, DisableBehaviorMonitoring, DisableOnAccessProtection, DisableIOAVProtection -ErrorAction SilentlyContinue
     Remove-DefenderPolicyExclusions
@@ -555,7 +562,7 @@ function Set-Protection {
         Set-MpPreference -DisableRealtimeMonitoring $false -DisableBehaviorMonitoring $false -DisableIOAVProtection $false `
             -DisableScriptScanning $false -PUAProtection Enabled -MAPSReporting Advanced -ErrorAction SilentlyContinue
         Ok 'Defender real-time / behavior / PUA protection on'
-        $p = Get-MpPreference
+        $p = Invoke-WithRetry { Get-MpPreference -ErrorAction Stop } 'Reading Defender settings'   # busy (0x800106ba) while the Defender update window runs
         $ex = foreach ($t in 'Path', 'Process', 'Extension') { foreach ($v in $p."Exclusion$t") { if ($v) { [pscustomobject]@{ Type = $t; Value = $v } } } }
         # The scoring engine lives in C:\CyberPatriot - removing its exclusion can break the image.
         $ex | Where-Object { $_.Value -match 'CyberPatriot|CCSClient|Bluefire' } | ForEach-Object { Say "  [=] Keeping exclusion $($_.Value) (scoring engine)" DarkGreen }
@@ -578,8 +585,74 @@ function Set-Protection {
         }
     } else { Warn 'Defender cmdlets not present (Defender removed?).' }
 
-    auditpol /set /category:* /success:enable /failure:enable | Out-Null
-    Ok 'Auditing: success + failure for all categories'
+    Set-ExploitProtection
+    if ($IsDC -and (Get-Command Set-DcAuditPolicy -ErrorAction SilentlyContinue)) { Set-DcAuditPolicy }   # the DC policy's audit.csv overrides auditpol
+    else { auditpol /set /category:* /success:enable /failure:enable | Out-Null; Ok 'Auditing: success + failure for all categories' }
+}
+
+# Exploit protection (Windows Security > App & browser control). An image author can switch the system-wide
+# mitigations off there; Windows keeps them on by default. bcdedit's nx is the boot-time half of DEP.
+function Get-ExploitProtectionOff {
+    if (-not (Get-Command Get-ProcessMitigation -ErrorAction SilentlyContinue)) { return }
+    $m = Get-ProcessMitigation -System -ErrorAction SilentlyContinue; if (-not $m) { return }
+    foreach ($c in @(@('DEP', $m.Dep.Enable), @('SEHOP', $m.SEHOP.Enable), @('BottomUp', $m.Aslr.BottomUp), @('HighEntropy', $m.Aslr.HighEntropy), @('CFG', $m.Cfg.Enable), @('TerminateOnError', $m.Heap.TerminateOnError))) {
+        if ("$($c[1])" -eq 'OFF') { $c[0] }
+    }
+}
+function Get-BootNx { $l = @(bcdedit /enum '{current}' 2>$null | Where-Object { $_ -match '^nx\s+(\S+)' }); if ($l) { ($l[0] -split '\s+')[1] } }
+function Set-ExploitProtection {
+    $off = @(Get-ExploitProtectionOff)
+    if ($off) {
+        try { Set-ProcessMitigation -System -Enable $off -ErrorAction Stop; Ok "Exploit protection: system-wide $($off -join ', ') switched back on" }
+        catch { Warn "Exploit protection ($($off -join ', ')): $($_.Exception.Message) - set them in Windows Security > App & browser control > Exploit protection" }
+    }
+    $nx = Get-BootNx
+    if ($nx -match '^(OptIn|AlwaysOff)$') { bcdedit /set '{current}' nx OptOut | Out-Null; Ok "Data Execution Prevention: boot setting was $nx, now OptOut (on for all programs; takes effect after a restart)" }
+}
+
+# Local Group Policy keeps machine policy in Registry.pol and re-applies it at every refresh. An author who turned
+# Defender or Windows Update off in gpedit.msc left entries there that put the bad value back after any registry fix.
+# Reads the file's entries (key, value name, type, data).
+function Read-PolFile($Path) {
+    $b = [IO.File]::ReadAllBytes($Path); $u = [Text.Encoding]::Unicode; $list = New-Object System.Collections.Generic.List[object]
+    if ($b.Length -lt 8 -or [Text.Encoding]::ASCII.GetString($b, 0, 4) -ne 'PReg') { throw 'not a Registry.pol file' }
+    $i = 8
+    while ($i + 2 -le $b.Length) {
+        if ($b[$i] -ne 0x5B -or $b[$i + 1] -ne 0) { throw "bad entry start at byte $i" }
+        $start = $i; $i += 2
+        $str = @()
+        foreach ($n in 1, 2) {   # key, then value name: each ends with a NUL character followed by ';'
+            $j = $i; while ($j + 1 -lt $b.Length -and -not ($b[$j] -eq 0 -and $b[$j + 1] -eq 0)) { $j += 2 }
+            $str += $u.GetString($b, $i, $j - $i); $i = $j + 4
+        }
+        $type = [BitConverter]::ToInt32($b, $i); $size = [BitConverter]::ToInt32($b, $i + 6); $i += 12
+        $data = New-Object byte[] $size; [Array]::Copy($b, $i, $data, 0, $size); $i += $size + 2   # data, then ']'
+        $raw = New-Object byte[] ($i - $start); [Array]::Copy($b, $start, $raw, 0, $raw.Length)
+        $list.Add([pscustomobject]@{ Key = $str[0]; Name = $str[1]; Type = $type; Data = $data; Raw = $raw })
+    }
+    $list
+}
+# Entries in the machine policy file that switch a protection off. $Area: 'Defender', 'Update' or both.
+function Get-BadPolEntries([string[]]$Area = @('Defender', 'Update'), $Path = "$env:windir\System32\GroupPolicy\Machine\Registry.pol") {
+    if (-not (Test-Path -LiteralPath $Path)) { return }
+    foreach ($e in (Read-PolFile $Path)) {
+        $dw = if ($e.Type -eq 4 -and $e.Data.Length -ge 4) { [BitConverter]::ToInt32($e.Data, 0) } else { $null }
+        if ('Defender' -in $Area -and $e.Key -match '(?i)\\Policies\\Microsoft\\Windows Defender(\\|$)' -and (($e.Name -match '(?i)^Disable' -and $dw -ne 0) -or $e.Key -match '(?i)\\Exclusions(\\|$)')) { $e }
+        elseif ('Update' -in $Area -and $e.Key -match '(?i)\\WindowsUpdate\\AU$' -and (($e.Name -eq 'NoAutoUpdate' -and $dw -ne 0) -or $e.Name -like '`*`*del.*')) { $e }
+        elseif ('Update' -in $Area -and $e.Key -match '(?i)\\Policies\\Microsoft\\Windows\\WindowsUpdate$' -and $e.Name -match '(?i)^(DisableWindowsUpdateAccess|SetDisableUXWUAccess|DoNotConnectToWindowsUpdateInternetLocations)$' -and $dw -ne 0) { $e }
+    }
+}
+function Remove-BadPolEntries([string[]]$Area = @('Defender', 'Update'), $Path = "$env:windir\System32\GroupPolicy\Machine\Registry.pol") {
+    $bad = @(try { Get-BadPolEntries $Area $Path } catch { Warn "Local Group Policy file: $($_.Exception.Message) - check gpedit.msc by hand"; @() })
+    if (-not $bad) { return $false }
+    $keep = @(Read-PolFile $Path | Where-Object { $x = $_; -not ($bad | Where-Object { $_.Key -eq $x.Key -and $_.Name -eq $x.Name }) })
+    if (-not (Test-Path "$Path.cp-backup")) { Copy-Item -LiteralPath $Path "$Path.cp-backup" -Force }   # the original shows what was planted
+    $ms = New-Object IO.MemoryStream; $ms.Write([byte[]](0x50, 0x52, 0x65, 0x67, 1, 0, 0, 0), 0, 8)
+    foreach ($e in $keep) { $ms.Write($e.Raw, 0, $e.Raw.Length) }
+    [IO.File]::WriteAllBytes($Path, $ms.ToArray())
+    foreach ($e in $bad) { Ok "Local Group Policy file: removed $($e.Key -replace '^.*\\Policies\\', '')\$($e.Name) (it switched a protection off at every policy refresh)" }
+    gpupdate /target:computer /force | Out-Null
+    $true
 }
 
 # ==============================================================================
@@ -998,12 +1071,12 @@ function Invoke-Review {
             if ($sig[$path] -eq 'Valid') { return }   # signed Windows binary
             $bad = $true
         }
-        $_ | Add-Member NoteProperty Bad $bad -PassThru
+        $_ | Add-Member NoteProperty Bad $bad -PassThru | Add-Member NoteProperty FilePath $path -PassThru
     } | Sort-Object ProcessName
     Select-Items $procs { "{0}{1,-28} pid {2,-6} {3}" -f $(if ($_.Bad) { '!! ' } else { '' }), $_.ProcessName, $_.Id, $_.Path } { $_.Bad -and (CanDestroy) } |
         ForEach-Object {
             Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue; Ok "Killed process $($_.ProcessName) ($($_.Id))"
-            if ($_.Bad -and $_.Path) { Start-Sleep -Milliseconds 300; Move-ToQuarantine $_.Path }
+            if ($_.Bad -and $_.FilePath) { Start-Sleep -Milliseconds 300; Move-ToQuarantine $_.FilePath }   # Path is empty once the process is killed
         }
 
     Head 'Run / RunOnce registry entries'
@@ -1099,7 +1172,10 @@ function Disable-BadFeatures {
 # 17. Network adapters
 # ==============================================================================
 function Set-NetworkAdapters([string[]]$Keep) {   # $Keep: component IDs auto mode must leave ticked
-    if ($IsDC) { Warn 'Domain controller: keep Client for MS Networks, File and Printer Sharing and IPv6 - AD needs them.' }
+    # A domain controller serves Group Policy and logon scripts from SYSVOL / NETLOGON over file sharing, registers its
+    # own records in DNS and uses IPv6 loopback. Unticking any of that broke the State round image (port 445 closed,
+    # dcdiag failing), so nothing is unticked here - and bindings an earlier run removed are put back.
+    if ($IsDC) { if (Get-Command Repair-DcSharing -ErrorAction SilentlyContinue) { Repair-DcSharing }; Say '  [=] Domain controller: network components, DNS registration and NetBIOS are left as they are' DarkGreen; return }
     Info 'Unchecking Client for MS Networks / File and Printer Sharing breaks file shares - skip them if the README needs sharing.'
     $comp = [ordered]@{
         ms_msclient = 'Client for Microsoft Networks'; ms_server = 'File and Printer Sharing'; ms_pacer = 'QoS Packet Scheduler'
@@ -1338,6 +1414,18 @@ function Get-QuestionText($Text) {
     }
     $out -join "`n"
 }
+# Real CyberPatriot question files open with an instructions block that shows an example question three times, with
+# 'ANSWER: <Type Answer Here>', 'ANSWER: Silver' and 'ANSWER: Silver' / 'ANSWER: Dusty', then a line of ===== (or the
+# sentence 'The scored question appears below'). Everything above that is not the question: its ANSWER lines must
+# never be filled in or counted as unanswered. Returns the index in $Text where the scored part starts (0 = whole file).
+function Get-ScoredStart($Text) {
+    $at = 0
+    foreach ($m in [regex]::Matches($Text, '(?im)^[ \t]*(?:[=\-_*#]{20,}|.*\bscored question (?:appears|is|begins|starts) below\b.*)[ \t]*\r?$')) {
+        # A ruler only counts while a question still follows it (an EVIDENCE ruler at the very end of the file does not).
+        if ($Text.Substring($m.Index + $m.Length) -match '(?im)^[ \t]*ANSWER[ \t]*:') { $at = $m.Index + $m.Length }
+    }
+    $at
+}
 function Set-ForensicsAnswers($Dir = [Environment]::GetFolderPath('Desktop')) {
     $given = if ($Cfg.ForensicsAnswers) { $Cfg.ForensicsAnswers } else { @{} }
     $files = @(Get-ChildItem -LiteralPath $Dir -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^Forensics?\s*Question\s*(\d+)' } | Sort-Object Name)
@@ -1349,7 +1437,8 @@ function Set-ForensicsAnswers($Dir = [Environment]::GetFolderPath('Desktop')) {
                elseif ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) { New-Object Text.UTF8Encoding $true }
                else { New-Object Text.UTF8Encoding $false }
         $text = $enc.GetString($bytes); if ($text.Length -and $text[0] -eq [char]0xFEFF) { $text = $text.Substring(1) }
-        $all = @([regex]::Matches($text, '(?im)^([ \t]*ANSWER[ \t]*:)[ \t]*([^\r\n]*?)[ \t]*(?=\r?$)'))
+        $scored = Get-ScoredStart $text
+        $all = @([regex]::Matches($text, '(?im)^([ \t]*ANSWER[ \t]*:)[ \t]*([^\r\n]*?)[ \t]*(?=\r?$)') | Where-Object { $_.Index -ge $scored })
         if (-not $all) { Warn "$($f.Name): no 'ANSWER:' line - answer it by hand"; continue }
         # Blank / <Type Answer Here> lines are the ones to fill; an ANSWER line that already has text before them is
         # the example. Several blank lines = a multi-part question: config gives @('a', 'b') and they fill in order.
@@ -1357,7 +1446,7 @@ function Set-ForensicsAnswers($Dir = [Environment]::GetFolderPath('Desktop')) {
         $answers = @(); $from = ''
         foreach ($k in $given.Keys) { if ([int]"$k" -eq $num) { $answers = @($given[$k] | ForEach-Object { "$_" } | Where-Object { $_ }); $from = 'config' } }
         if (-not $answers -and $blank) {
-            $a = try { Get-AutoAnswer (Get-QuestionText $text) } catch { $null }; if ($a) { $answers = @($a); $from = 'worked out automatically' }
+            $a = try { Get-AutoAnswer (Get-QuestionText $text.Substring($scored)) } catch { $null }; if ($a) { $answers = @($a); $from = 'worked out automatically' }
         }
         $last = $all[-1]
         if (-not $answers) {
@@ -1848,6 +1937,35 @@ function Get-SensitiveHits([string[]]$Roots) {
         }
 }
 
+# Attack output outside the user folders: a password spray saved "AFA.INTERNAL\hhogan:security1" to
+# C:\ProgramData\tmp\valid.txt and a rogue LSA package logged "tstark:<new password>" to System32\ntds.txt.
+# Neither file says "password", so a line counts when its user part is a real account name.
+$CredDumpRoots = 'C:\ProgramData', 'C:\Users\Public', 'C:\Windows\Temp', 'C:\PerfLogs'
+$CredDumpTop = 'C:\', 'C:\Windows', 'C:\Windows\System32', 'C:\Windows\SysWOW64'   # these only one level deep
+function Get-AccountNames {
+    $n = @(Get-LocalUser -ErrorAction SilentlyContinue | ForEach-Object Name)
+    if ($IsDC) { $n += @(Get-ADUser -Filter * -ErrorAction SilentlyContinue | ForEach-Object SamAccountName) }
+    # built-in names also turn up in ordinary logs ("Administrator: ..."), so only people's accounts count
+    @($n | Where-Object { $_ -and $_ -notmatch '^(administrator|guest|defaultaccount|wdagutilityaccount|krbtgt)$' } | ForEach-Object { $_.ToLower() } | Sort-Object -Unique)
+}
+function Test-CredentialLines([string[]]$Lines, [string[]]$Accounts) {
+    foreach ($l in $Lines) { if ("$l".Trim() -match '^(?:[\w.-]+\\)?([\w.$-]+)\s*[:;,|\t]\s*\S+' -and $Matches[1].ToLower() -in $Accounts) { return "$l".Trim() } }
+}
+function Get-CredentialDumps {
+    $acc = Get-AccountNames; if (-not $acc) { return }
+    $files = @($CredDumpRoots | Where-Object { Test-Path $_ } | ForEach-Object { Get-ChildItem -LiteralPath $_ -Recurse -File -Force -ErrorAction SilentlyContinue }) +
+             @($CredDumpTop | ForEach-Object { Get-ChildItem -LiteralPath $_ -File -Force -ErrorAction SilentlyContinue })
+    $files | Where-Object { $_.Length -gt 0 -and $_.Length -lt 1MB -and $_.Extension.TrimStart('.').ToLower() -in ($TextExt + 'dat', 'out', '') -and
+                            $_.FullName -notmatch '\\ProgramData\\(Microsoft|Package Cache|regid\.|USOShared|USOPrivate|ssh\\)|CyberPatriot|CCSClient|Bluefire|cp-quarantine|cp-log-' } |
+        ForEach-Object { $l = Test-CredentialLines @(Get-Content -LiteralPath $_.FullName -TotalCount 200 -ErrorAction SilentlyContinue) $acc
+                         if ($l) { [pscustomobject]@{ File = $_; Line = $l } } }
+}
+function Find-CredentialDumps {
+    $hits = @(Get-CredentialDumps)
+    foreach ($h in $hits) { Warn "Account name and password outside the user folders (attack output): $($h.File.FullName)   line: $($h.Line.Substring(0, [Math]::Min(60, $h.Line.Length)))" }
+    Select-Items $hits { "$($_.File.FullName)   -> $($_.Line.Substring(0, [Math]::Min(60, $_.Line.Length)))" } { CanDestroy } | ForEach-Object { Move-ToQuarantine $_.File.FullName }
+}
+
 # ==============================================================================
 # 25. Backdoors: renamed tools in the Windows folders, and what is listening
 #     The Windows 11 backdoor was netcat renamed to nvhostsvc.exe in System32, and it was not listening when we looked.
@@ -2037,6 +2155,7 @@ function Set-PolDword($Key, $Name, [int]$Value) {
 # Mode 4 = download and install automatically. Mode 3 = download, ask to install. Mode 2 = notify only.
 function Set-WindowsUpdatePolicy($Mode = 4) {
     $script:PolChanged = $false
+    [void](Remove-BadPolEntries 'Update')   # 'Configure Automatic Updates = Disabled' in gpedit.msc: entries that undo everything below
     $auKey = 'SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU'; $au = "HKLM:\$auKey"
     $want = [ordered]@{ NoAutoUpdate = 0; AUOptions = [int]$Mode }
     if ($Mode -eq 4) { $want.ScheduledInstallDay = 0; $want.ScheduledInstallTime = 3 }
@@ -2383,6 +2502,15 @@ function Invoke-FinalCheck {
     }
     foreach ($sh in @($Cfg.Shares)) { if ($sh.Name -and -not (Get-SmbShare -Name $sh.Name -ErrorAction SilentlyContinue)) { Warn "README share $($sh.Name) does not exist" } }
     foreach ($n in @($Cfg.Admins) + @($Cfg.Users)) { if ($n -and -not $IsDC -and -not (Get-LocalUser -Name $n -ErrorAction SilentlyContinue)) { Warn "README account $n does not exist" } }
+    if ($IsDC -and (Get-Command Test-DcHealth -ErrorAction SilentlyContinue)) { Test-DcHealth }
+    $pol = @(try { Get-BadPolEntries } catch { })
+    if ($pol) { Warn "Local Group Policy file still switches a protection off: $(($pol | ForEach-Object { $_.Name }) -join ', ') - gpedit.msc > set those policies to Not Configured" }
+    $ep = @(Get-ExploitProtectionOff); if ($ep) { Warn "Exploit protection still off system-wide: $($ep -join ', ')" }
+    # A README that says 'keep Windows up to date' is scored on the patch level; this shows how far behind the image is.
+    $cv = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction SilentlyContinue
+    $last = @(Get-HotFix -ErrorAction SilentlyContinue | Where-Object { $_.InstalledOn } | Sort-Object InstalledOn -Descending)[0]
+    if ($last -and $last.InstalledOn -lt (Get-Date).AddDays(-45)) { Warn "Windows build $($cv.CurrentBuild).$($cv.UBR): newest update installed $($last.InstalledOn.ToString('yyyy-MM-dd')). Windows Update usually needs several rounds on an old image (install, restart, check again) - run it until no quality update is left." }
+    else { Info "Windows build $($cv.CurrentBuild).$($cv.UBR)$(if ($last) { ", newest update installed $($last.InstalledOn.ToString('yyyy-MM-dd'))" })" }
     Info 'Give the scoring report a minute or two, then read it. A check that dropped during an install often comes back on its own.'
 }
 

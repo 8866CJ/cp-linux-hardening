@@ -29,7 +29,7 @@ About 11 minutes from README to full score on the practice images. `-Audit` (bel
 
 ## Extra findings (opt-in fixes)
 
-`CP-Extras.ps1` checks 16 more things a CyberPatriot image can plant: privileged groups, Winlogon/AppInit/SilentProcessExit hijacks, netsh portproxy, PowerShell profiles, port-only firewall rules, rogue root certificates, proxy settings, Firefox prefs, event log sizes, legal notice, Store games, domain controller admins/users and DNS zone transfers. Forensics-Report's system summary and `-Audit` always show what it finds; the run fixes one only when its name is in the config's `Fix` list (see `cp-config.example.psd1`). Anything found but not in `Fix` is listed in the error report.
+`CP-Extras.ps1` checks 22 more things a CyberPatriot image can plant: privileged groups, Winlogon/AppInit/SilentProcessExit hijacks, netsh portproxy, PowerShell profiles, port-only firewall rules, rogue root certificates, proxy settings, Firefox prefs, event log sizes, legal notice, Store games, domain controller admins/users, DNS zone transfers, exploit protection switched off, a local Group Policy file that turns Defender or Windows Update off, rogue LSA packages (password filters), Chrome ad and privacy settings, power settings, and domain controller directory settings. Forensics-Report's system summary and `-Audit` always show what it finds; the run fixes one only when its name is in the config's `Fix` list (see `cp-config.example.psd1`). Anything found but not in `Fix` is listed in the error report.
 
 ## Run order
 
@@ -112,3 +112,19 @@ Check these first on a practice image:
 ## Always by hand
 
 Forensics questions; reading the error report; anything the README asks that the config cannot express; your own account's "password never expires" flag (reported, never changed); Store apps; browser settings; Windows feature updates (never install them).
+
+## Domain controllers
+
+On a domain controller (`CP-Domain.ps1`, loaded by `CP-Run.ps1`) the same config drives the domain instead of the local machine:
+
+- **Users and groups**: unauthorized domain users are removed, the privileged groups (Domain / Enterprise / Schema Admins, the Operators groups, DnsAdmins and so on) keep only README administrators, account flags are fixed (password required and expiring, Kerberos pre-authentication on, no reversible encryption, no delegation) and README accounts get the new password. Built-in Administrator, Guest and krbtgt are found by SID.
+- **Password, lockout and Kerberos policy** are set on the domain.
+- **User rights and the audit policy** are written to the Default Domain Controllers Policy and applied. That policy re-applies its own values at every refresh, so a local change does not last. The original template is kept in `C:\cp-quarantine` as `GPO-…-GptTmpl.inf.before-cp`: it shows what was planted.
+- **Network components are left alone.** File and Printer Sharing, Client for Microsoft Networks, IPv6, DNS registration and NetBIOS stay as they are (SYSVOL and NETLOGON need them), and bindings an earlier run removed are put back. The final check confirms port 445, SYSVOL and Active Directory answer.
+
+Directory writes that need Domain or Enterprise Admins (a GPO's version number, `dsHeuristics`) run as SYSTEM through a one-off scheduled task, so the run works from an account that is only in the built-in Administrators group.
+
+## Real CyberPatriot forensics files
+
+A real question file starts with an instructions block that shows an example question with its own `ANSWER:` lines (one of them blank), then a line of `=====`, then the scored question. Only the part below that line is read, filled in or counted as unanswered.
+
