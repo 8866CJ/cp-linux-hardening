@@ -74,13 +74,22 @@ function Get-QuestionText($Text) {
     }
     $out -join "`n"
 }
+# Same as Get-ScoredStart in CyberPatriot-Toolkit.ps1: real CyberPatriot files open with an example question
+# (the Lone Ranger's horse, "ANSWER: Silver") above a ruler; only the text below the last ruler is the question.
+function Get-ScoredPart($Text) {
+    $at = 0
+    foreach ($m in [regex]::Matches($Text, '(?im)^[ \t]*(?:[=\-_*#]{20,}|.*\bscored question (?:appears|is|begins|starts) below\b.*)[ \t]*\r?$')) {
+        if ($Text.Substring($m.Index + $m.Length) -match '(?im)^[ \t]*ANSWER[ \t]*:') { $at = $m.Index + $m.Length }
+    }
+    $Text.Substring($at)
+}
 $questions = @(Get-ChildItem -LiteralPath $QuestionDir -File | Where-Object { $_.Name -match '^Forensics?\s*Question' } | Sort-Object Name)
 if (-not $questions) { Write-Host "No 'Forensics Question' files in $QuestionDir" -ForegroundColor Yellow }
 $users = @(Get-LocalUser | ForEach-Object { $_.Name })
 
 foreach ($q in $questions) {
     Say "--- $($q.Name)"
-    $text = Get-Content -LiteralPath $q.FullName -Raw
+    $text = Get-ScoredPart (Get-Content -LiteralPath $q.FullName -Raw)
     W ('=' * 100); W $q.Name; W ('=' * 100)
     # The question itself (comment lines kept - they often hold the example answer format).
     $text -split "`r?`n" | Where-Object { $_.Trim() } | ForEach-Object { W "  $_" }
@@ -177,6 +186,48 @@ foreach ($t in 'sethc', 'utilman', 'osk', 'Magnify', 'Narrator', 'DisplaySwitch'
         W "  $($f.FullName) is really '$($f.VersionInfo.OriginalFilename)' ($($f.VersionInfo.FileDescription), $($f.VersionInfo.CompanyName))"
     }
 }
+# Domain controller: the State-round questions asked about AD accounts (AS-REP roasting), the DC policy and LSA packages.
+if ((Get-CimInstance Win32_ComputerSystem).DomainRole -ge 4 -and (Get-Module -ListAvailable ActiveDirectory)) {
+    Say 'domain controller details'
+    Import-Module ActiveDirectory -ErrorAction SilentlyContinue
+    $d = Get-ADDomain
+    W "DOMAIN $($d.DNSRoot) ($($d.NetBIOSName))  level $($d.DomainMode)"
+    W 'Domain users (name, enabled, last logon, password set, flags, description):'
+    Get-ADUser -Filter * -Properties LastLogonDate, PasswordLastSet, Description, userAccountControl, adminCount, servicePrincipalName, 'msDS-AllowedToDelegateTo', memberOf |
+        Sort-Object SamAccountName | ForEach-Object {
+            $u = $_.userAccountControl; $fl = @()
+            if ($u -band 0x400000) { $fl += 'NO-PREAUTH (AS-REP roastable)' }; if ($u -band 0x20) { $fl += 'PASSWORD-NOT-REQUIRED' }
+            if ($u -band 0x10000) { $fl += 'NEVER-EXPIRES' }; if ($u -band 0x80) { $fl += 'REVERSIBLE' }; if ($u -band 0x80000) { $fl += 'TRUSTED-FOR-DELEGATION' }
+            if ($_.servicePrincipalName) { $fl += "SPN(kerberoastable): $($_.servicePrincipalName -join ',')" }
+            if ($_.'msDS-AllowedToDelegateTo') { $fl += "delegates-to: $($_.'msDS-AllowedToDelegateTo' -join ',')" }
+            if ($_.adminCount -eq 1) { $fl += 'adminCount=1' }
+            W ("  {0,-16} {1,-6} {2,-22} {3,-22} {4}  {5}" -f $_.SamAccountName, $_.Enabled, $_.LastLogonDate, $_.PasswordLastSet, ($fl -join ' '), $_.Description)
+        }
+    W 'Privileged domain groups:'
+    foreach ($g in 'Domain Admins', 'Enterprise Admins', 'Schema Admins', 'Administrators', 'Account Operators', 'Backup Operators', 'Server Operators', 'Print Operators', 'DnsAdmins', 'Group Policy Creator Owners', 'Remote Desktop Users') {
+        $m = @((Get-ADGroup $g -Properties member -ErrorAction SilentlyContinue).member | ForEach-Object { ($_ -split ',')[0] -replace '^CN=' })
+        if ($m) { W ("  {0,-30} {1}" -f $g, ($m -join ', ')) }
+    }
+    $sid = @{}; Get-ADUser -Filter * | ForEach-Object { $sid["*$($_.SID)"] = $_.SamAccountName }; Get-ADGroup -Filter * | ForEach-Object { $sid["*$($_.SID)"] = $_.Name }
+    foreach ($gp in Get-ChildItem "$env:windir\SYSVOL\domain\Policies" -Directory -ErrorAction SilentlyContinue) {
+        $name = (Get-ADObject -LDAPFilter "(cn=$($gp.Name))" -Properties displayName -ErrorAction SilentlyContinue).displayName
+        $inf = Join-Path $gp.FullName 'MACHINE\Microsoft\Windows NT\SecEdit\GptTmpl.inf'
+        if (Test-Path $inf) { W "Policy '$name' $($gp.Name) security template:"
+            Get-Content $inf | Where-Object { $_ -match '=' -and $_ -notmatch '^(signature|Revision|Unicode)' } | ForEach-Object {
+                $k, $v = $_ -split '\s*=\s*', 2; W "  $k = $((($v -split ',') | ForEach-Object { $x = $_.Trim(); if ($sid[$x]) { $sid[$x] } elseif ($x -like '*S-1-*') { try { ([Security.Principal.SecurityIdentifier]$x.TrimStart('*')).Translate([Security.Principal.NTAccount]).Value } catch { $x } } else { $x } }) -join ', ')" } }
+        $csv = Join-Path $gp.FullName 'MACHINE\Microsoft\Windows NT\Audit\audit.csv'
+        if (Test-Path $csv) { W "Policy '$name' audit settings:"; Import-Csv $csv | ForEach-Object { W "  $($_.Subcategory) = $($_.'Inclusion Setting')" } }
+    }
+    if (Get-Command Get-DnsServerZone -ErrorAction SilentlyContinue) {
+        W 'DNS zones (transfers to any server are a finding):'
+        Get-DnsServerZone | Where-Object { -not $_.IsAutoCreated } | ForEach-Object { W "  $($_.ZoneName) transfer=$($_.SecureSecondaries) dynamic=$($_.DynamicUpdate)" }
+    }
+    W "krbtgt password last set: $((Get-ADUser krbtgt -Properties PasswordLastSet).PasswordLastSet)"
+}
+W 'LSA packages (anything besides the Windows ones sees passwords):'
+$lsa = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa'
+foreach ($k in 'Notification Packages', 'Authentication Packages', 'Security Packages') { W "  $k = $(@($lsa.$k) -join ', ')" }
+W "Defender exclusions: paths=$(@((Get-MpPreference).ExclusionPath) -join ', ')  processes=$(@((Get-MpPreference).ExclusionProcess) -join ', ')  extensions=$(@((Get-MpPreference).ExclusionExtension) -join ', ')"
 $extras = Join-Path $PSScriptRoot 'CP-Extras.ps1'
 if (Test-Path $extras) {
     . $extras

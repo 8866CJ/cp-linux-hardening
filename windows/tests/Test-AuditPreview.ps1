@@ -6,7 +6,8 @@ $fns = 'Test-Suspect', 'Get-RunEntries', 'Test-SuspectRun', 'Test-SuspectTask', 
        'Get-BadFileHits', 'Test-AutoDeleteFile', 'Test-KeptPath', 'Get-SensitiveHits', 'Test-AutoQuarantineSensitive', 'Set-Reg', 'Test-Desired', 'Save-Desired', 'Read-Desired',
        'Get-LaunchPaths', 'Test-ScriptLauncher', 'Get-FileTrust', 'Get-ServiceExe', 'Test-SuspectService', 'Get-SuspectServices', 'Get-ProgramVerdict',
        'Test-Required', 'Test-RemoveListed', 'Get-IfeoDebuggers', 'Get-AccessibilityFakes', 'Get-Listeners', 'Get-Installed',
-       'Get-QuestionText', 'Get-AutoAnswer', 'Resolve-QuestionPath', 'Set-ForensicsAnswers', 'Get-RenamedToolHits', 'CanDestroy', 'Get-NonDefaultShares', 'Get-ScanRoots', 'Test-SharingNeeded'
+       'Get-QuestionText', 'Get-AutoAnswer', 'Resolve-QuestionPath', 'Set-ForensicsAnswers', 'Get-RenamedToolHits', 'CanDestroy', 'Get-NonDefaultShares', 'Get-ScanRoots', 'Test-SharingNeeded',
+       'Get-ScoredStart', 'Read-PolFile', 'Get-BadPolEntries', 'Remove-BadPolEntries', 'Get-ExploitProtectionOff', 'Get-BootNx', 'Set-ExploitProtection', 'Test-CredentialLines'
 $vars = 'SuspectCmd', 'TrustedExe', 'RunKeys', 'WmiDefault', 'MediaExt', 'ImageExt', 'SuspectName', 'SuspectExt', 'NotScanned',
         'ToolFilePattern', 'TextExt', 'SensitivePattern', 'SensitiveName', 'BadSoftware', 'GamePattern', 'RemoteToolPattern', 'Desired',
         'RmmPattern', 'LaunchTrusted', 'ScriptExtRx', 'ServiceKeep', 'GoodServices', 'BadServices', 'CodeExt', 'script:SigCache'
@@ -212,6 +213,96 @@ foreach ($free in @(@{ CriticalServices = @('RDP', 'IIS') }, @{ CriticalServices
     if (Test-SharingNeeded $free) { throw "sharing guard tripped without a reason: $($free | ConvertTo-Json -Compress)" }
 }
 "sharing guard: SMB / file+printer sharing / Server / print / spooler / README share keep the Server service"
+
+# A real CyberPatriot question file: an instructions block with three example ANSWER lines (one of them blank),
+# a ruler, then the scored question with its own "( EXAMPLE: ... )" line.
+$fq = Join-Path $env:SystemDrive\ 'cp-fq-real'; Remove-Item $fq -Recurse -Force -ErrorAction SilentlyContinue; New-Item -ItemType Directory $fq | Out-Null
+$headTxt = "Instructions:`r`n1) Type the answer to the question in place of <Type Answer Here>`r`n2) Save the file (you will not receive credit until the file is saved)`r`nExample question (not scored):`r`nWhat was the name of the Lone Ranger's horse?`r`nANSWER: <Type Answer Here>`r`nAfter correctly answering the question, the example question would look like:`r`nWhat was the name of the Lone Ranger's horse?`r`nANSWER: Silver`r`nIf the question has more than one answer, place each answer on a separate line,`r`nfor example:`r`nWhat was the name of the Lone Ranger's horse?`r`nANSWER: Silver`r`nANSWER: Dusty`r`nRemember to save the file after answering. The scored question appears below.`r`n===============================================================================`r`n"
+Set-Content "$fq\Forensics Question 1.txt" ($headTxt + "What port is the VNC server configured to listen on?`r`n( EXAMPLE: 1234 )`r`nANSWER: <Type Answer Here>`r`n") -NoNewline
+Set-Content "$fq\Forensics Question 2.txt" ($headTxt + "Which user account's password did the tool guess?`r`n( EXAMPLE: jdoe )`r`nANSWER: hhogan`r`n") -NoNewline
+Set-Content "$fq\Forensics Question 3.txt" ($headTxt + "Which accounts can be AS-REP roasted?`r`n( EXAMPLE: jdoe )`r`nANSWER: <Type Answer Here>`r`nANSWER: <Type Answer Here>`r`n") -NoNewline
+$Cfg = @{ ForensicsAnswers = @{ 1 = '5925'; 3 = @('swilson', 'bbanner') } }
+$script:warned = @(); Set-ForensicsAnswers $fq
+$q = 1..3 | ForEach-Object { Get-Content "$fq\Forensics Question $_.txt" -Raw }
+if ($q[0] -notmatch '(?m)^ANSWER: 5925\r?$' -or ([regex]::Matches($q[0], '(?m)^ANSWER: <Type Answer Here>\r?$')).Count -ne 1) { throw "real layout Q1: the example's blank ANSWER line was filled or the real one was not: $($q[0])" }
+if ($script:warned -match 'Question 2') { throw "real layout Q2: an answer typed by hand was reported as not answered: $script:warned" }
+if ($q[2] -notmatch '(?m)^ANSWER: swilson\r?\nANSWER: bbanner\r?$' -or $q[2] -notmatch '(?m)^ANSWER: Silver\r?\nANSWER: Dusty\r?$') { throw "real layout Q3: multi-part answers not filled below the ruler: $($q[2])" }
+if ($script:warned -match 'ANSWER lines but one answer') { throw "real layout: example lines counted as extra answers: $script:warned" }
+Remove-Item $fq -Recurse -Force
+"forensics: real CyberPatriot layout - example block above the ruler is never filled or counted"
+
+# Attack output outside the user folders: only lines whose user part is a real account count.
+$acc = 'hhogan', 'tstark'
+if (-not (Test-CredentialLines @('AFA.INTERNAL\hhogan:security1') $acc)) { throw 'credential dump: spray output DOMAIN\user:password missed' }
+if (-not (Test-CredentialLines @('', 'tstark:Afa!7e31608be0a7Zq7#') $acc)) { throw 'credential dump: user:password log missed' }
+if (Test-CredentialLines @('Version:1.2', 'LastRun: 2026-12-11', 'host=hhogan-pc') $acc) { throw 'credential dump: ordinary key:value lines flagged' }
+"credential dump: spray output and password logs found, ordinary config lines left alone"
+
+# Local Group Policy file: entries that turn Defender / Windows Update off are removed, everything else is kept byte for byte.
+function New-PolEntry($k, $n, [int]$type, [byte[]]$data) {
+    $u = [Text.Encoding]::Unicode; $ms = New-Object IO.MemoryStream
+    foreach ($part in @($u.GetBytes("[$k`0;$n`0;"), [BitConverter]::GetBytes($type), $u.GetBytes(';'), [BitConverter]::GetBytes($data.Length), $u.GetBytes(';'), $data, $u.GetBytes(']'))) { $ms.Write($part, 0, $part.Length) }
+    , $ms.ToArray()
+}
+$polDir = Join-Path $env:TEMP 'cp-pol-test'; New-Item -ItemType Directory -Force $polDir | Out-Null; $pol = "$polDir\Registry.pol"; Remove-Item "$pol*" -Force -ErrorAction SilentlyContinue
+$one = [BitConverter]::GetBytes(1); $zero = [BitConverter]::GetBytes(0)
+$keepA = New-PolEntry 'Software\Policies\Microsoft\Windows\System' 'DontDisplayNetworkSelectionUI' 4 $one
+$keepB = New-PolEntry 'Software\Policies\Microsoft\Windows\OneDrive' 'DisableFileSyncNGSC' 4 $one
+$all = [byte[]](0x50, 0x52, 0x65, 0x67, 1, 0, 0, 0) + $keepA +
+    (New-PolEntry 'Software\Policies\Microsoft\Windows\WindowsUpdate\AU' 'NoAutoUpdate' 4 $one) +
+    (New-PolEntry 'Software\Policies\Microsoft\Windows\WindowsUpdate\AU' '**del.AUOptions' 1 ([Text.Encoding]::Unicode.GetBytes(" `0"))) +
+    (New-PolEntry 'Software\Policies\Microsoft\Windows Defender' 'DisableAntiSpyware' 4 $one) +
+    (New-PolEntry 'Software\Policies\Microsoft\Windows Defender\Real-Time Protection' 'DisableRealtimeMonitoring' 4 $one) + $keepB
+[IO.File]::WriteAllBytes($pol, $all)
+if (@(Read-PolFile $pol).Count -ne 6) { throw "policy file: expected 6 entries, read $(@(Read-PolFile $pol).Count)" }
+$bad = @(Get-BadPolEntries @('Defender', 'Update') $pol); if ($bad.Count -ne 4) { throw "policy file: expected 4 bad entries, found $($bad.Count): $($bad.Name -join ', ')" }
+function gpupdate {}   # the test must not refresh this PC's policy
+if (-not (Remove-BadPolEntries @('Defender', 'Update') $pol)) { throw 'policy file: nothing removed' }
+$left = [IO.File]::ReadAllBytes($pol); $want = [byte[]](0x50, 0x52, 0x65, 0x67, 1, 0, 0, 0) + $keepA + $keepB
+if ([Convert]::ToBase64String($left) -ne [Convert]::ToBase64String($want)) { throw 'policy file: the kept entries are not byte-identical' }
+if (-not (Test-Path "$pol.cp-backup") -or (Get-Item "$pol.cp-backup").Length -ne $all.Length) { throw 'policy file: original not kept as .cp-backup' }
+if (Remove-BadPolEntries @('Defender', 'Update') $pol) { throw 'policy file: second pass changed a clean file' }
+[IO.File]::WriteAllBytes($pol, ([byte[]](0x50, 0x52, 0x65, 0x67, 1, 0, 0, 0) + (New-PolEntry 'Software\Policies\Microsoft\Windows\WindowsUpdate\AU' 'NoAutoUpdate' 4 $zero)))
+if (@(Get-BadPolEntries @('Update') $pol).Count) { throw 'policy file: NoAutoUpdate = 0 (updates ON) was treated as bad' }
+Remove-Item $polDir -Recurse -Force
+"policy file: Defender-off and updates-off entries removed, the rest byte-identical, original kept"
+
+# Chrome profile settings: written into the JSON without losing other keys (case-different keys, big numbers, lists).
+$cd = Join-Path $env:TEMP 'cp-chrome-test'; New-Item -ItemType Directory -Force $cd | Out-Null; $pf = "$cd\Preferences"; Remove-Item "$pf*" -Force -ErrorAction SilentlyContinue
+[IO.File]::WriteAllText($pf, '{"Profile":{"x":1},"profile":{"default_content_setting_values":{"cookies":4},"name":"P"},"safebrowsing":{"enabled":false},"credentials_enable_service":false,"big":13441476329138476,"list":[1,"a",{"k":true}],"privacy_sandbox":{"m1":{"topics_enabled":true}}}')
+$bad = @(Get-ExtraChromeUnsafe $pf)
+foreach ($w in 'ad topics', 'site-suggested ads', 'ad measurement', 'Safe Browsing') { if ($w -notin $bad) { throw "chrome: '$w' not reported: $($bad -join ', ')" } }
+if ('password saving' -in $bad -or 'pop-ups' -in $bad) { throw "chrome: a safe or default-safe setting was reported: $($bad -join ', ')" }
+if (-not (Set-ChromePrefs $pf)) { throw 'chrome: prefs not written' }
+$t = [IO.File]::ReadAllText($pf)
+foreach ($need in '"Profile":{"x":1}', '"big":13441476329138476', '"cookies":4', '"topics_enabled":false', '"fledge_enabled":false', '"ad_measurement_enabled":false', '"ads":2', '"enabled":true', '"k":true') { if (-not $t.Contains($need)) { throw "chrome: missing $need in $t" } }
+if (@(Get-ExtraChromeUnsafe $pf).Count) { throw "chrome: still unsafe after the fix: $(@(Get-ExtraChromeUnsafe $pf) -join ', ')" }
+[IO.File]::WriteAllText($pf, 'not json'); if (Set-ChromePrefs $pf) { throw 'chrome: a broken file was reported as written' }; if ([IO.File]::ReadAllText($pf) -ne 'not json') { throw 'chrome: a broken file was overwritten' }
+Remove-Item $cd -Recurse -Force
+"chrome: unsafe ad/safety settings found, written into the profile, other keys untouched"
+
+# Domain controller module: the GPO security template is rewritten section by section, nothing else is lost.
+. (Join-Path (Split-Path $PSScriptRoot) 'CP-Domain.ps1')
+$gd = Join-Path $env:TEMP 'cp-gpo-test'; Remove-Item $gd -Recurse -Force -ErrorAction SilentlyContinue; New-Item -ItemType Directory -Force "$gd\MACHINE\Microsoft\Windows NT\SecEdit" | Out-Null
+function Get-GpoFolder($Guid) { $gd }
+$inf = "$gd\MACHINE\Microsoft\Windows NT\SecEdit\GptTmpl.inf"
+@('[Unicode]', 'Unicode=yes', '[Registry Values]', 'MACHINE\System\X\LDAPServerIntegrity=4,1', '[Privilege Rights]', 'SeInteractiveLogonRight = *S-1-5-32-544,*S-1-5-21-1-2-3-501', 'SeEnableDelegationPrivilege = *S-1-5-32-544,*S-1-5-21-1-2-3-1118', 'SeServiceLogonRight = *S-1-5-80-0', '[Version]', 'signature="$CHICAGO$"', 'Revision=1') | Set-Content $inf -Encoding Unicode
+$Cfg = @{ RemoteDesktop = 'off' }; $rights = Get-DcUserRights
+if ($rights.SeEnableDelegationPrivilege -ne '*S-1-5-32-544' -or $rights.SeInteractiveLogonRight -ne '*S-1-5-32-544,*S-1-5-9' -or $rights.SeRemoteInteractiveLogonRight -ne '*S-1-5-32-544') { throw 'dc rights: baseline wrong' }
+$Cfg = @{ RemoteDesktop = 'required' }; if ((Get-DcUserRights).SeRemoteInteractiveLogonRight -notmatch 'S-1-5-32-555') { throw 'dc rights: Remote Desktop Users dropped although the README requires RDP' }
+if (-not (Set-GpoSecSection '{6AC1786C-016F-11D2-945F-00C04fB984F9}' 'Privilege Rights' $rights)) { throw 'gpo: section not written' }
+$now = Get-Content $inf
+if ($now -match '-501|-1118') { throw "gpo: planted accounts still hold a right: $($now -match '-501|-1118')" }
+if ($now -notcontains 'SeServiceLogonRight = *S-1-5-80-0' -or $now -notcontains 'MACHINE\System\X\LDAPServerIntegrity=4,1' -or $now -notcontains 'Revision=1') { throw 'gpo: lines outside the changed keys were lost' }
+if (@($now -match '^SeEnableDelegationPrivilege').Count -ne 1) { throw 'gpo: a key appears twice' }
+if (-not (Test-Path 'C:\cp-quarantine\GPO-6AC1786C-GptTmpl.inf.before-cp')) { throw 'gpo: original template not kept' }
+[void](Set-GpoSecSection '{6AC1786C-016F-11D2-945F-00C04fB984F9}' 'Kerberos Policy' ([ordered]@{ MaxTicketAge = 10 }))
+if ((Get-Content $inf) -notcontains '[Kerberos Policy]' -or (Get-Content $inf) -notcontains 'MaxTicketAge = 10') { throw 'gpo: a missing section was not added' }
+if ((ConvertTo-RightList '*S-1-5-9, *S-1-5-32-544') -ne (ConvertTo-RightList '*S-1-5-32-544,*S-1-5-9')) { throw 'dc rights: order or spaces change the comparison' }
+Remove-Item $gd -Recurse -Force; Remove-Item 'C:\cp-quarantine\GPO-6AC1786C-GptTmpl.inf.before-cp' -Force -ErrorAction SilentlyContinue
+foreach ($n in 'ExploitProtection', 'PolicyFile', 'LsaPackages', 'ChromeSettings', 'PowerSettings', 'DcDirectory') { if (-not $Extras.Contains($n)) { throw "extras: $n missing" } }
+if (@(Get-ExtraLsaPackages).Count) { "note: this PC has non-Microsoft LSA packages: $((Get-ExtraLsaPackages).Name -join ', ')" }
+"domain controller: user-rights baseline and GPO template rewrite ok; new extras registered"
 
 'ALL CHECKS PASSED'
 

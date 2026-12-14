@@ -35,6 +35,7 @@ if (-not $me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
 $Toolkit = Join-Path $PSScriptRoot 'CyberPatriot-Toolkit.ps1'
 if (-not (Test-Path $Toolkit)) { Write-Host "CyberPatriot-Toolkit.ps1 must be in the same folder as this script ($PSScriptRoot)." -ForegroundColor Red; Read-Host; exit 1 }
 . $Toolkit
+$domain = Join-Path $PSScriptRoot 'CP-Domain.ps1'; if (Test-Path $domain) { . $domain } elseif ($IsDC) { Write-Host 'CP-Domain.ps1 missing - domain controller steps skipped (download the scripts again)' -ForegroundColor Yellow }
 $extras = Join-Path $PSScriptRoot 'CP-Extras.ps1'; if (Test-Path $extras) { . $extras } else { Write-Host 'CP-Extras.ps1 missing - extra findings skipped (download the scripts again)' -ForegroundColor Yellow }   # extra findings: shown always, fixed only when named in the config's Fix list
 
 # No options given: a menu, so nothing long has to be typed on the VM.
@@ -140,6 +141,7 @@ if ($Audit) {
         $what = if (Test-AutoQuarantineSensitive $_ (@('C:\Users') + $sp)) { 'Would be quarantined' } else { 'Reported only' }
         Warn "${what}: passwords / personal data in $($_.File.FullName)"
     }
+    Get-CredentialDumps | ForEach-Object { Warn "Would be quarantined: account name and password in $($_.File.FullName)" }
     Head 'Listening ports (one snapshot)'
     $Auto = $true; $saved = $Cfg.ForensicsDone; $Cfg.ForensicsDone = $false   # CanDestroy is false: nothing below can remove anything
     $rows = @(Get-Listeners 1 0)
@@ -198,6 +200,7 @@ Step 'Services' { Set-Services }
 Step 'Prohibited software, unknown program folders, old versions' { Remove-BadSoftware }
 Step 'Prohibited files (whole drive)' { Find-BadFiles }
 Step 'Files containing passwords or personal data' { Find-SensitiveFiles (@('C:\Users') + $sharePaths + @(Get-IisRoots)) (@('C:\Users') + $sharePaths) }
+Step 'Account names and passwords left outside the user folders' { Find-CredentialDumps }
 Step 'Backdoors, autoruns, tasks, shares, hosts, listeners' { Invoke-Review }
 if (Get-Command Invoke-Extras -ErrorAction SilentlyContinue) { Step 'Extra findings (fixed only if named in the config''s Fix list)' { Invoke-Extras } }
 if ($global:DefenderScanPending) { Step 'Defender update + scan (new window, after the WMI cleanup)' { Start-DefenderScan } }

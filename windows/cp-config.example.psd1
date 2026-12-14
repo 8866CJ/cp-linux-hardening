@@ -75,6 +75,12 @@
     #   DcAdmins         domain controller: Domain/Enterprise/Schema Admins = README Admins only
     #   DcUsers          domain controller: DISABLE enabled domain users not in the README
     #   DnsZones         DNS server: no zone transfers, secure updates on AD zones
+    #   ExploitProtection  system-wide DEP / ASLR / Control Flow Guard switched off, or boot DEP not on for all programs
+    #   PolicyFile       local Group Policy file (Registry.pol) that turns Defender or Windows Update off
+    #   LsaPackages      LSA Notification / Security / Authentication packages that are not Microsoft files (password stealers)
+    #   ChromeSettings   Chrome profiles with ad topics / ad measurement / unsafe privacy settings (written to the profile and as policy)
+    #   PowerSettings    no password on wake, Automatic Maintenance disabled
+    #   DcDirectory      domain controller: anyone may join computers, anonymous LDAP, delegation, accounts without Kerberos pre-auth
     Fix = @()                # e.g. @('Winlogon', 'PortProxy')
     RemoveRootCerts = @()    # thumbprints, only with 'RootCerts' in Fix
     LegalNoticeText = ''     # text for 'LegalNotice' (empty = a standard notice)

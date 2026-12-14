@@ -163,6 +163,70 @@ $Extras = [ordered]@{
                 ForEach-Object { "$($_.ZoneName): transfers $($_.SecureSecondaries), updates $($_.DynamicUpdate)" } } }
         Fix    = { Set-DnsHardening }
     }
+    ExploitProtection = @{
+        Label  = 'Exploit protection switched off system-wide (Windows Security > App & browser control), or DEP not on for all programs'
+        Detect = { if (Get-Command Get-ProcessMitigation -ErrorAction SilentlyContinue) { $m = Get-ProcessMitigation -System -ErrorAction SilentlyContinue
+                foreach ($c in @(@('DEP', $m.Dep.Enable), @('SEHOP', $m.SEHOP.Enable), @('Bottom-up ASLR', $m.Aslr.BottomUp), @('High-entropy ASLR', $m.Aslr.HighEntropy), @('Control Flow Guard', $m.Cfg.Enable), @('Heap integrity', $m.Heap.TerminateOnError))) { if ("$($c[1])" -eq 'OFF') { "$($c[0]) is OFF" } } }
+            $nx = @(bcdedit /enum '{current}' 2>$null | Where-Object { $_ -match '^nx\s+(OptIn|AlwaysOff)' }); if ($nx) { "boot setting: $($nx[0] -replace '\s+', ' ')" } }
+        Fix    = { Set-ExploitProtection }
+    }
+    PolicyFile = @{
+        Label  = 'Local Group Policy file (Registry.pol) turns Defender or Windows Update off - it undoes registry fixes at every policy refresh'
+        Detect = { $f = "$env:windir\System32\GroupPolicy\Machine\Registry.pol"
+            if (Test-Path -LiteralPath $f) { $t = [Text.Encoding]::Unicode.GetString([IO.File]::ReadAllBytes($f))
+                foreach ($m in [regex]::Matches($t, '(?i)\[([^\0\[\]]*(?:Windows Defender[^\0]*|WindowsUpdate\\AU))\0;((?:Disable\w+|NoAutoUpdate|Exclusions_\w+))\0;')) { "$($m.Groups[1].Value -replace '^.*Policies\\', '')\$($m.Groups[2].Value)" } } }
+        Fix    = { [void](Remove-BadPolEntries) }
+    }
+    LsaPackages = @{
+        Label  = 'LSA packages that are not Microsoft files (a rogue Notification Package sees every new password in plain text)'
+        Detect = { Get-ExtraLsaPackages | ForEach-Object { "$($_.Kind): $($_.Name)  ($($_.File): $($_.Why))" } }
+        Fix    = { $lsa = 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa'
+            foreach ($x in Get-ExtraLsaPackages) {
+                $key = if ($x.Osc) { "$lsa\OSConfig" } else { $lsa }
+                $left = @(@((Get-ItemProperty $key -ErrorAction SilentlyContinue).($x.Value)) | Where-Object { $_ -and "$_".Trim('"').Trim() -ne $x.Name })
+                Set-ItemProperty $key $x.Value -Value ([string[]]$left) -Type MultiString
+                if (Test-Path -LiteralPath $x.File) { Move-ToQuarantine $x.File }
+                Ok "Removed LSA $($x.Kind) $($x.Name) (takes effect after a restart)" } }
+    }
+    ChromeSettings = @{
+        Label  = 'Chrome profiles with ad / privacy / safety settings left on or unsafe (fix writes them into each profile and as policy)'
+        Detect = { foreach ($f in Get-ChildItem 'C:\Users\*\AppData\Local\Google\Chrome\User Data\*\Preferences' -Force -ErrorAction SilentlyContinue) {
+                $bad = @(Get-ExtraChromeUnsafe $f.FullName); if ($bad) { "$($f.FullName): $($bad -join ', ')" } } }
+        Fix    = { Get-Process chrome -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 2
+            foreach ($f in Get-ChildItem 'C:\Users\*\AppData\Local\Google\Chrome\User Data\*\Preferences' -Force -ErrorAction SilentlyContinue) {
+                if (Set-ChromePrefs $f.FullName) { Ok "Chrome settings written to $($f.FullName)" } else { Warn "Chrome settings NOT written to $($f.FullName) - set them in chrome://settings by hand" } }
+            foreach ($k in $ChromeSafePolicy.Keys) { Set-Reg 'HKLM:\SOFTWARE\Policies\Google\Chrome' $k $ChromeSafePolicy[$k] "Chrome policy: $k = $($ChromeSafePolicy[$k])" } }
+    }
+    PowerSettings = @{
+        Label  = 'No password when the computer wakes, or Automatic Maintenance (scheduled scans and updates) disabled'
+        Detect = { if ((Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\Maintenance' -ErrorAction SilentlyContinue).MaintenanceDisabled -eq 1) { 'Automatic Maintenance is disabled' }
+            $q = "$(powercfg /q SCHEME_CURRENT SUB_NONE CONSOLELOCK 2>$null)"; if ($q -match 'Current AC Power Setting Index:\s*0x0+\b') { 'no password is asked when the computer wakes' } }
+        Fix    = { Remove-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\Maintenance' -Name MaintenanceDisabled -ErrorAction SilentlyContinue
+            # powercfg refuses while a policy value exists for the setting: set the plan first, the policy after.
+            Remove-Item 'HKLM:\SOFTWARE\Policies\Microsoft\Power\PowerSettings\0e796bdb-100d-47d6-a2d5-f7d2daa51f51' -Recurse -Force -ErrorAction SilentlyContinue
+            powercfg /setacvalueindex SCHEME_CURRENT SUB_NONE CONSOLELOCK 1 | Out-Null; powercfg /setdcvalueindex SCHEME_CURRENT SUB_NONE CONSOLELOCK 1 | Out-Null; powercfg /setactive SCHEME_CURRENT | Out-Null
+            Set-Reg 'HKLM:\SOFTWARE\Policies\Microsoft\Power\PowerSettings\0e796bdb-100d-47d6-a2d5-f7d2daa51f51' ACSettingIndex 1 'Password required on wake (plugged in)'
+            Set-Reg 'HKLM:\SOFTWARE\Policies\Microsoft\Power\PowerSettings\0e796bdb-100d-47d6-a2d5-f7d2daa51f51' DCSettingIndex 1 'Password required on wake (battery)'
+            Ok 'Automatic Maintenance enabled; password required on wake' }
+    }
+    DcDirectory = @{
+        Label  = 'Domain controller: directory settings an attacker uses (anyone may join computers, anonymous LDAP, Everyone in Pre-Windows 2000 access, users trusted for delegation)'
+        Detect = { if (Get-Command Get-ADDomain -ErrorAction SilentlyContinue) { $d = Get-ADDomain; $dn = $d.DistinguishedName
+                $q = (Get-ADObject $dn -Properties 'ms-DS-MachineAccountQuota').'ms-DS-MachineAccountQuota'; if ($q -gt 0) { "any user may join $q computers to the domain (ms-DS-MachineAccountQuota)" }
+                $h = "$((Get-ADObject "CN=Directory Service,CN=Windows NT,CN=Services,CN=Configuration,$((Get-ADRootDSE).rootDomainNamingContext)" -Properties dsHeuristics).dsHeuristics)"
+                if ($h.Length -ge 7 -and $h[6] -eq '2') { "anonymous LDAP access is allowed (dsHeuristics = $h)" }
+                foreach ($m in @((Get-ADGroup 'S-1-5-32-554' -Properties member).member)) { if ($m -match 'CN=S-1-1-0,|CN=S-1-5-7,') { "Pre-Windows 2000 Compatible Access contains $(if ($m -match 'S-1-1-0') { 'Everyone' } else { 'Anonymous Logon' })" } }
+                Get-ADUser -Filter 'TrustedForDelegation -eq $true -or TrustedToAuthForDelegation -eq $true' | ForEach-Object { "user trusted for delegation: $($_.SamAccountName)" }
+                Get-ADUser -Filter 'DoesNotRequirePreAuth -eq $true' | ForEach-Object { "Kerberos pre-authentication not required (AS-REP roastable): $($_.SamAccountName)" } } }
+        Fix    = { $dn = (Get-ADDomain).DistinguishedName
+            try { Set-ADObject $dn -Replace @{ 'ms-DS-MachineAccountQuota' = 0 } -ErrorAction Stop; Ok 'Only administrators can join computers to the domain (quota 0)' } catch { Warn "Machine account quota: $($_.Exception.Message)" }
+            $ds = "CN=Directory Service,CN=Windows NT,CN=Services,CN=Configuration,$((Get-ADRootDSE).rootDomainNamingContext)"
+            if ("$((Get-ADObject $ds -Properties dsHeuristics).dsHeuristics)") { $r = @(Invoke-AsSystem "Set-ADObject '$ds' -Clear dsHeuristics; 'ok'"); if ($r -contains 'ok') { Ok 'Anonymous LDAP access off (dsHeuristics cleared)' } else { Warn "dsHeuristics: $($r -join ' ')" } }
+            $g = Get-ADGroup 'S-1-5-32-554' -Properties member
+            foreach ($m in @($g.member | Where-Object { $_ -match 'CN=S-1-1-0,|CN=S-1-5-7,' })) { $r = @(Invoke-AsSystem "Set-ADGroup 'S-1-5-32-554' -Remove @{ member = '$m' }; 'ok'"); if ($r -contains 'ok') { Ok "Removed $(($m -split ',')[0]) from Pre-Windows 2000 Compatible Access" } else { Warn "Pre-Windows 2000 group: $($r -join ' ')" } }
+            Get-ADUser -Filter 'TrustedForDelegation -eq $true -or TrustedToAuthForDelegation -eq $true' | ForEach-Object { Set-ADAccountControl $_ -TrustedForDelegation $false -TrustedToAuthForDelegation $false; Ok "Delegation removed from $($_.SamAccountName)" }
+            Get-ADUser -Filter 'DoesNotRequirePreAuth -eq $true' | ForEach-Object { Set-ADAccountControl $_ -DoesNotRequirePreAuth $false; Ok "Kerberos pre-authentication required for $($_.SamAccountName)" } }
+    }
 }
 
 # Well-known public root CAs and Windows' own roots (anything else in Root is worth a look).
@@ -210,6 +274,73 @@ function Set-FirefoxPrefs($Path) {
         if ($t -match $rx) { $t = [regex]::Replace($t, $rx, $line) } else { $t = $t.TrimEnd() + "`n" + $line + "`n" }
     }
     [IO.File]::WriteAllText($Path, $t)
+}
+
+# LSA packages whose DLL is missing, unsigned or not signed by Microsoft. Windows' own are skipped by name.
+function Get-ExtraLsaPackages {
+    $lsa = 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa'; $own = 'scecli', 'rassfm', 'msv1_0', 'kerberos', 'wdigest', 'tspkg', 'pku2u', 'schannel', 'cloudap', 'livessp', 'negoexts', 'negotiate', 'ntlm'
+    foreach ($v in @(@($lsa, 'Notification Packages', $false), @($lsa, 'Authentication Packages', $false), @($lsa, 'Security Packages', $false), @("$lsa\OSConfig", 'Security Packages', $true))) {
+        foreach ($n in @((Get-ItemProperty $v[0] -ErrorAction SilentlyContinue).($v[1]))) {
+            $n = "$n".Trim('"').Trim(); if (-not $n -or $n -in $own) { continue }
+            $f = if ($n -match '\\') { $n } else { Join-Path $env:windir "System32\$($n -replace '\.dll$', '').dll" }
+            $why = if (-not (Test-Path -LiteralPath $f)) { 'file not found' } else { $s = Get-AuthenticodeSignature -LiteralPath $f -ErrorAction SilentlyContinue
+                if ($s.Status -ne 'Valid') { "signature $($s.Status)" } elseif ($s.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') { 'not signed by Microsoft' } }
+            if ($why) { [pscustomobject]@{ Kind = ($v[1] -replace 's$', ''); Value = $v[1]; Name = $n; File = $f; Why = $why; Osc = $v[2] } }
+        }
+    }
+}
+# Chrome keeps each profile's own settings in a JSON file. Policy overrides them while Chrome runs but does not
+# change the file, and a scoring engine may read the file: so the safe values are written there as well.
+$ChromeSafePrefs = @(
+    @('privacy_sandbox.m1.topics_enabled', $false, 'ad topics'), @('privacy_sandbox.m1.fledge_enabled', $false, 'site-suggested ads'), @('privacy_sandbox.m1.ad_measurement_enabled', $false, 'ad measurement'),
+    @('profile.default_content_setting_values.ads', 2, 'intrusive ads'), @('profile.default_content_setting_values.popups', 2, 'pop-ups'),
+    @('profile.default_content_setting_values.notifications', 2, 'notifications'), @('profile.default_content_setting_values.geolocation', 2, 'location'),
+    @('enable_do_not_track', $true, 'Do Not Track'), @('https_only_mode_enabled', $true, 'HTTPS-only'),
+    @('safebrowsing.enabled', $true, 'Safe Browsing'), @('safebrowsing.enhanced', $true, 'enhanced Safe Browsing'),
+    @('credentials_enable_service', $false, 'password saving'), @('credentials_enable_autosignin', $false, 'auto sign-in'),
+    @('profile.password_manager_enabled', $false, 'password manager'), @('profile.password_manager_leak_detection', $true, 'leak detection'),
+    @('autofill.profile_enabled', $false, 'address autofill'), @('autofill.credit_card_enabled', $false, 'card autofill'),
+    @('profile.cookie_controls_mode', 1, 'third-party cookies'), @('profile.block_third_party_cookies', $true, 'third-party cookies'),
+    @('download.prompt_for_download', $true, 'download prompt')
+)
+# Settings that are unsafe when simply absent (Chrome's default is the unsafe value); the rest only when set wrong.
+$ChromeUnsafeByDefault = 'privacy_sandbox.m1.topics_enabled', 'privacy_sandbox.m1.fledge_enabled', 'privacy_sandbox.m1.ad_measurement_enabled', 'credentials_enable_service', 'profile.block_third_party_cookies', 'enable_do_not_track'
+$ChromeSafePolicy = [ordered]@{ PrivacySandboxAdTopicsEnabled = 0; PrivacySandboxSiteEnabledAdsEnabled = 0; PrivacySandboxAdMeasurementEnabled = 0; PrivacySandboxPromptEnabled = 0
+    AdsSettingForIntrusiveAdsSites = 2; AbusiveExperienceInterventionEnforce = 1; DefaultPopupsSetting = 2; SafeBrowsingProtectionLevel = 2; PasswordManagerEnabled = 0
+    PasswordLeakDetectionEnabled = 1; BlockThirdPartyCookies = 1; PromptForDownloadLocation = 1; DownloadRestrictions = 1 }
+function Read-ChromePrefs($Path) {
+    Add-Type -AssemblyName System.Web.Extensions
+    $js = New-Object System.Web.Script.Serialization.JavaScriptSerializer; $js.MaxJsonLength = 268435456; $js.RecursionLimit = 500
+    , @($js, $js.DeserializeObject([IO.File]::ReadAllText($Path)))
+}
+function Get-ChromePref($Root, [string]$Key) {
+    $d = $Root
+    foreach ($k in $Key -split '\.') { if ($d -is [System.Collections.Generic.Dictionary[string, object]] -and $d.ContainsKey($k)) { $d = $d[$k] } else { return $null } }
+    , $d
+}
+function Get-ExtraChromeUnsafe($Path) {
+    $o = try { (Read-ChromePrefs $Path)[1] } catch { return }
+    foreach ($w in $ChromeSafePrefs) {
+        $v = Get-ChromePref $o $w[0]
+        if (($null -eq $v -and $w[0] -in $ChromeUnsafeByDefault) -or ($null -ne $v -and "$v" -ne "$($w[1])")) { $w[2] }
+    }
+}
+# Writes every safe value into one profile's Preferences file. Chrome must be closed. A copy is kept beside it.
+function Set-ChromePrefs($Path) {
+    try {
+        $r = Read-ChromePrefs $Path; $js = $r[0]; $o = $r[1]
+        foreach ($w in $ChromeSafePrefs) {
+            $parts = $w[0] -split '\.'; $d = $o
+            for ($i = 0; $i -lt $parts.Count - 1; $i++) {
+                if (-not $d.ContainsKey($parts[$i]) -or $d[$parts[$i]] -isnot [System.Collections.Generic.Dictionary[string, object]]) { $d[$parts[$i]] = [System.Collections.Generic.Dictionary[string, object]]::new() }
+                $d = $d[$parts[$i]]
+            }
+            $d[$parts[-1]] = $w[1].PSObject.BaseObject
+        }
+        $out = $js.Serialize($o); [void]$js.DeserializeObject($out)   # never write something Chrome cannot read back
+        if (-not (Test-Path "$Path.cp-backup")) { Copy-Item -LiteralPath $Path "$Path.cp-backup" -Force }
+        [IO.File]::WriteAllText($Path, $out, (New-Object Text.UTF8Encoding($false))); $true
+    } catch { $false }
 }
 
 # All extra findings: name, label, the lines found (empty = nothing found). Read-only.
