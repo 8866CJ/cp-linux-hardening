@@ -68,6 +68,15 @@ ENABLE_LOCKOUT="ask"             # ask | yes | no   (pam_faillock; test on a sna
 SYSCTL_EXTRA="yes"               # also apply the hardening values suggested in Ubuntu's stock /etc/sysctl.conf
 ALLOW_IP_FORWARD="no"            # "yes" only if the README says this machine routes traffic
 
+# ---- Application servers (only those in REQUIRED_SERVICES are changed) ----
+# Apache: ServerTokens Prod, ServerSignature Off, TraceEnable Off; configtest and a site check, rolled back on failure.
+APACHE_HARDEN="yes"
+# Postfix: an open mynetworks (0.0.0.0/0 and the like) is replaced with this list. Add the README's LAN if it says
+# local machines send mail through this server, e.g. "127.0.0.0/8 [::ffff:127.0.0.0]/104 [::1]/128 10.0.0.0/24".
+POSTFIX_MYNETWORKS="127.0.0.0/8 [::ffff:127.0.0.0]/104 [::1]/128"
+# Purge every installed package the archive files under Section "games" (unless REQUIRED_PACKAGES keeps it).
+PURGE_GAMES_SECTION="yes"
+
 # ---- FTP (only used when vsftpd is in REQUIRED_SERVICES) ----
 # "anonymous-only" when the README says users may log in to FTP only as anonymous. Otherwise leave empty.
 FTP_MODE=""

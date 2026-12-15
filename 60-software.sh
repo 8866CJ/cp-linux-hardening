@@ -13,13 +13,15 @@ HACKING=(wireshark 'wireshark-*' tshark ophcrack 'ophcrack-*' doona xprobe netca
          yersinia reaver pixiewps crunch cewl metasploit-framework nbtscan masscan hping3 rfdump wifite
          bettercap beef-xss burpsuite dirb gobuster wfuzz responder driftnet sslstrip weevely chntpw
          cmospwd 'bruteforce-*' mdk3 mdk4 arp-scan netdiscover armitage 'proxychains*' tor
-         torbrowser-launcher logkeys)
+         torbrowser-launcher logkeys cupp cupp3 hunt sipcrack sniffit
+         ophcrack-cli rainbowcrack 'thc-*' netsniff-ng ettercap-common)
 GAMES=(aisleriot zangband
        gnome-mines gnome-sudoku gnome-mahjongg gnome-chess gnome-robots gnome-tetravex gnome-klotski
        gnome-nibbles gnome-taquin quadrapassel four-in-a-row hitori iagno lightsoff swell-foop tali
        five-or-more kpat kmines 'freeciv*' 'wesnoth*' 'nethack*' angband crawl moria 'minetest*'
        'supertux*' 'openarena*' '0ad*' endless-sky pysolfc xonotic teeworlds frozen-bubble
-       extremetuxracer neverball hedgewars widelands 'steam*' lutris)
+       extremetuxracer neverball hedgewars widelands 'steam*' lutris manaplus 'manaplus-*'
+       pacman4console ninvaders bsdgames nsnake greed moon-buggy)
 SHARING=('transmission-*' qbittorrent 'deluge*' vuze frostwire 'amule*' ktorrent rtorrent nicotine)
 REMOTE=(telnetd inetutils-telnetd rsh-server rsh-redone-server nis x11vnc tightvncserver vnc4server
         'tigervnc-*server' rsh-client)
@@ -58,6 +60,40 @@ handle "hacking tool" "${HACKING[@]}"
 handle "game" "${GAMES[@]}"
 handle "file sharing" "${SHARING[@]}"
 handle "insecure remote access" "${REMOTE[@]}"
+# Games the lists above do not name: the archive files them in Section games, whatever the package is called.
+# On a State-round Debian image the scorer counted a game installed under a name no list had.
+mapfile -t secgames < <(dpkg-query -W -f='${Package}\t${Section}\t${Status}\n' 2>/dev/null |
+  awk -F'\t' '$3 ~ /ok installed/ && ($2 == "games" || $2 ~ /\/games$/) {print $1}' | sort -u)
+filtered=()
+for p in "${secgames[@]}"; do
+  case $p in *-data|*-common|*-music|*-sounds|*-fonts) continue ;; esac   # data packages leave with the game
+  filtered+=("$p")
+done
+if (( ${#filtered[@]} )) && [[ ${PURGE_GAMES_SECTION,,} != no ]]; then handle "game (Debian section games)" "${filtered[@]}"; fi
+
+section "Packages installed by hand (report only: anything here not in the README is a candidate)"
+# apt-mark showmanual minus what the installer put there. /var/log/installer is the installer's own record.
+inst=""
+for f in /var/log/installer/initial-status.gz /var/log/installer/status; do
+  [[ -f $f ]] || continue
+  inst=$( { zcat -f "$f" 2>/dev/null; } | awk '/^Package: /{print $2}' | sort -u); break
+done
+if [[ -n $inst ]]; then
+  comm -13 <(echo "$inst") <(apt-mark showmanual 2>/dev/null | sort -u) | while read -r p; do
+    is_protected_pkg "$p" && continue
+    report "installed by hand after setup: $p - $(dpkg-query -W -f='${Section}: ${binary:Summary}' "$p" 2>/dev/null)"
+  done
+else
+  boot=$(stat -c %W / 2>/dev/null); [[ $boot =~ ^[0-9]+$ && $boot -gt 0 ]] || boot=$(stat -c %Y /var/lib/dpkg/info/base-files.list)
+  for f in /var/lib/dpkg/info/*.list; do
+    (( $(stat -c %Y "$f") > boot + 86400 )) || continue
+    p=$(basename "$f" .list); p=${p%%:*}
+    apt-mark showmanual "$p" 2>/dev/null | grep -qx "$p" || continue
+    is_protected_pkg "$p" && continue
+    report "installed by hand more than a day after setup: $p - $(dpkg-query -W -f='${Section}: ${binary:Summary}' "$p" 2>/dev/null)"
+  done
+fi
+
 # Packages the team listed that are not on the built-in lists.
 extra=()
 for p in "${REMOVE_PACKAGES[@]}"; do pkg_installed "$p" && extra+=("$p"); done

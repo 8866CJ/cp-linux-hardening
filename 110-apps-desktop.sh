@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # 110-apps-desktop.sh - display manager, browser, and application configs.
 # Catalog: "Display manager", "Browser", "Application-specific configs".
-# NO answer key scored anything here. This module is almost entirely report-only; the one change it makes
-# is switching off the LightDM guest session. Treat every line as a prompt for a human, not a known fix.
+# Changes: the LightDM guest session, Apache information leaks (ServerTokens/ServerSignature/TraceEnable, scored on a
+# State-round Mint image) and an open Postfix mynetworks (scored on a State-round Debian image). Every service change
+# is tested and rolled back if the service or site stops answering. Everything else here is report-only.
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/common.sh"
 cp_init "DISPLAY-MANAGER" "$@"
 
@@ -98,14 +99,91 @@ if [[ -f /etc/vsftpd.conf ]] && reviewed vsftpd vsftpd; then
   ar=$(awk -F= '$1=="anon_root" {v=$2} END{print v}' "$F"); ar=${ar:-/srv/ftp}
   [[ -d $ar ]] && info "FTP root $ar: $(stat -c '%A %U:%G' "$ar") - anonymous login fails if the ftp user can write to this directory itself"
 fi
-for F in /etc/apache2/conf-enabled/security.conf /etc/apache2/apache2.conf; do
-  [[ -f $F ]] || continue
-  is_protected_service apache2 || continue
-  show apache2 "$F" ServerTokens "Prod"
-  show apache2 "$F" ServerSignature "Off"
-  show apache2 "$F" TraceEnable "Off"
-done
+# Apache information leaks. Each directive is set wherever it is active (apache2.conf, conf-enabled, sites-enabled,
+# vhosts can override the global value), or in conf-available/security.conf when it is set nowhere. The change is
+# kept only if "apache2ctl configtest" passes and the site still answers afterwards; otherwise every file goes back.
+if [[ -d /etc/apache2 ]] && command -v apache2ctl >/dev/null && is_protected_service apache2; then
+  declare -A AP_WANT=([ServerTokens]=Prod [ServerSignature]=Off [TraceEnable]=Off)
+  ap_files() { # directive -> real paths of enabled files that set it
+    grep -rlEis "^[[:space:]]*$1[[:space:]]" /etc/apache2/apache2.conf /etc/apache2/conf-enabled /etc/apache2/sites-enabled 2>/dev/null |
+      while IFS= read -r f; do readlink -f "$f"; done | sort -u
+  }
+  ap_val() { grep -rhEis "^[[:space:]]*$1[[:space:]]" "${@:2}" 2>/dev/null | awk '{print $2}' | sort -u | tr '\n' ' '; }
+  ap_http() { curl -s -o /dev/null -m 5 -w '%{http_code}' http://127.0.0.1/ 2>/dev/null; }
+  ap_todo=()
+  for k in ServerTokens ServerSignature TraceEnable; do
+    mapfile -t fs < <(ap_files "$k")
+    if (( ${#fs[@]} == 0 )); then ap_todo+=("$k"); info "apache2: $k is not set (default is the insecure value)"; continue; fi
+    v=$(ap_val "$k" "${fs[@]}")
+    if [[ ${v,,} == "${AP_WANT[$k],,} " ]]; then ok "apache2: $k ${AP_WANT[$k]}"; else ap_todo+=("$k"); info "apache2: $k = $v in ${fs[*]}"; fi
+  done
+  ap_apply() {
+    local k f fs touched=() before after sec
+    sec=$(readlink -f /etc/apache2/conf-available/security.conf)
+    before=$(ap_http)
+    for k in "$@"; do
+      mapfile -t fs < <(ap_files "$k")
+      (( ${#fs[@]} )) || { fs=("$sec"); [[ -f $sec ]] || { mkdir -p "$(dirname "$sec")"; : >"$sec"; }; }
+      for f in "${fs[@]}"; do
+        backup_file "$f"; touched+=("$f")
+        if grep -Eiq "^[[:space:]]*$k[[:space:]]" "$f"; then
+          sed -E -i "s|^([[:space:]]*)$k[[:space:]].*|\\1$k ${AP_WANT[$k]}|I" "$f"
+        else printf '%s %s\n' "$k" "${AP_WANT[$k]}" >>"$f"; fi
+      done
+    done
+    [[ -e /etc/apache2/conf-enabled/security.conf ]] || a2enconf -q security
+    if apache2ctl configtest 2>&1 && systemctl reload apache2 && sleep 1 && systemctl is-active --quiet apache2; then
+      after=$(ap_http)
+      # A site that answered before must still answer the same way (a 5xx or no answer means the change broke it).
+      if [[ $before != 000 && ${before:0:1} != 5 ]] && [[ $after == 000 || ${after:0:1} == 5 ]]; then
+        echo "the site answered $before before and $after after; restoring"
+      else echo "site check: HTTP $before before, $after after"; return 0; fi
+    else echo "apache2 configtest or reload failed; restoring"; fi
+    for f in "${touched[@]}"; do [[ -e "$CP_BACKUP$f" ]] && cp -a "$CP_BACKUP$f" "$f"; done
+    systemctl reload apache2; return 1
+  }
+  if (( ${#ap_todo[@]} )) && [[ ${APACHE_HARDEN,,} != no ]]; then
+    fix "apache2: set ${ap_todo[*]} to ${AP_WANT[ServerTokens]}/${AP_WANT[ServerSignature]}/${AP_WANT[TraceEnable]}, configtest, reload, check the site (rolled back on failure)" ap_apply "${ap_todo[@]}"
+  elif (( ${#ap_todo[@]} )); then report "apache2: ${ap_todo[*]} not hardened (APACHE_HARDEN=no)"; fi
+fi
 [[ -d /etc/apache2 ]] && is_protected_service apache2 && grep -rnE '^[[:space:]]*Options.*\bIndexes\b' /etc/apache2/apache2.conf /etc/apache2/sites-enabled 2>/dev/null | while IFS= read -r l; do info "apache2 directory listing enabled: $l"; done
+# Postfix: mynetworks lists the clients Postfix relays mail for without authentication. 0.0.0.0/0 (or any network
+# wider than the loopback and the README's own LAN) makes it an open relay. Postfix's own default is the loopback.
+if command -v postconf >/dev/null && [[ -f /etc/postfix/main.cf ]]; then
+  pf_open() { # mynetworks value -> 0 if it trusts the world or a very wide network
+    local n; for n in ${1//,/ }; do
+      case $n in 0.0.0.0/0|0.0.0.0/1|128.0.0.0/1|\[::\]/0|::/0|\[::/0\]|0/0|*/[0-7]) return 0 ;; esac
+    done; return 1
+  }
+  mn=$(postconf -h mynetworks 2>/dev/null)
+  info "postfix mynetworks = $mn"
+  [[ -n $(postconf -n 2>/dev/null | grep '^mynetworks_style') ]] && info "postfix: $(postconf -n | grep '^mynetworks_style')"
+  if pf_open "$mn"; then
+    want=${POSTFIX_MYNETWORKS:-"127.0.0.0/8 [::ffff:127.0.0.0]/104 [::1]/128"}
+    pf_apply() {
+      local mc=/etc/postfix/main.cf old
+      old=$(postconf -h mynetworks)
+      backup_file "$mc"
+      postconf -e "mynetworks = $1" || return 1
+      if postfix check && { systemctl reload postfix || systemctl restart postfix; } && sleep 1 && pf_smtp_ok; then return 0; fi
+      echo "postfix check / reload / SMTP test failed; restoring mynetworks = $old"
+      cp -a "$CP_BACKUP$mc" "$mc"; systemctl restart postfix; return 1
+    }
+    pf_smtp_ok() { # postfix answers on port 25 with a 220 banner (only checked if it answered before)
+      (( PF_SMTP_BEFORE )) || return 0
+      timeout 5 bash -c 'exec 3<>/dev/tcp/127.0.0.1/25 && head -c 3 <&3' 2>/dev/null | grep -q 220
+    }
+    PF_SMTP_BEFORE=0
+    timeout 5 bash -c 'exec 3<>/dev/tcp/127.0.0.1/25 && head -c 3 <&3' 2>/dev/null | grep -q 220 && PF_SMTP_BEFORE=1
+    fix "postfix: mynetworks trusts the whole Internet ($mn) - set it to \"$want\" (POSTFIX_MYNETWORKS), postfix check, reload, SMTP test" pf_apply "$want"
+  else ok "postfix mynetworks is not open"; fi
+  mcmode=$(stat -L -c %a /etc/postfix/main.cf)
+  if (( 8#$mcmode & 8#022 )); then fix "postfix: main.cf is mode $mcmode (writable by others) - chmod 644" chmod 644 /etc/postfix/main.cf
+  else ok "postfix main.cf mode $mcmode"; fi
+  for k in smtpd_tls_security_level smtpd_helo_required disable_vrfy_command smtpd_relay_restrictions smtpd_recipient_restrictions inet_interfaces; do
+    info "postfix $k = $(postconf -h "$k" 2>/dev/null)"
+  done
+fi
 if [[ -f /etc/nginx/nginx.conf ]] && reviewed nginx nginx; then show nginx /etc/nginx/nginx.conf server_tokens "off;"; fi
 if [[ -f /etc/samba/smb.conf ]] && reviewed smbd samba; then
   F=/etc/samba/smb.conf
