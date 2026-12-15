@@ -139,6 +139,24 @@ if (( USER_CHANGES_OK )); then
 else
   for g in "${ADMIN_GROUPS[@]}"; do info "members of $g: $(group_members "$g" | tr '\n' ' ')"; done
 fi
+# Groups that give admin-like rights without sudo: adm reads every log, lpadmin manages printers (and is what Debian
+# and Mint put the installer's user in with sudo). Non-administrators are taken out when the user lists are known.
+# On a State-round Debian image the "not an administrator" checks needed sudo, adm AND lpadmin cleared.
+if (( USER_CHANGES_OK )); then
+  for g in "${ADMIN_ONLY_GROUPS[@]}"; do
+    getent group "$g" >/dev/null || continue
+    gid=$(getent group "$g" | cut -d: -f3)
+    while read -r u; do
+      [[ -z $u || $u == root || $u == syslog ]] && continue
+      in_list "$u" "${AUTHORIZED_ADMINS[@]}" && continue
+      is_self "$u" && continue
+      id "$u" >/dev/null 2>&1 || continue
+      [[ $(id -g "$u") == "$gid" ]] && { report "$u has $g as primary group - change by hand"; continue; }
+      backup_accounts
+      fix "remove $u from group $g (admin-only group; not an authorized administrator)" gpasswd -d "$u" "$g"
+    done < <(getent group "$g" | cut -d: -f4 | tr ',' '\n')
+  done
+fi
 for g in root adm shadow disk lxd docker; do
   getent group "$g" >/dev/null || continue
   extra=()
@@ -149,6 +167,15 @@ for g in root adm shadow disk lxd docker; do
   done < <(group_members "$g")
   (( ${#extra[@]} )) && report "non-administrators in privileged group $g: ${extra[*]} (remove each with: gpasswd -d NAME $g, unless the README explains it)"
 done
+
+# ---------- root ----------
+section "root account"
+rh=$(getent shadow root | cut -d: -f2)
+if [[ -z $rh ]]; then
+  # An empty hash means "root logs in with no password" everywhere PAM allows nullok. Locking it keeps sudo working.
+  fix "root has an EMPTY password - lock it (passwd -l root); admins use sudo" passwd -l root
+elif [[ $rh == '!'* || $rh == '*'* ]]; then ok "root's password is locked"
+else info "root has a password set (the README usually says never log in as root; lock it by hand with passwd -l root if so)"; fi
 
 # ---------- hunting ----------
 section "Hunting: UID 0, duplicate IDs, shells"

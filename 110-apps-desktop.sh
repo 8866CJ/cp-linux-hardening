@@ -26,6 +26,59 @@ for G in /etc/gdm3/custom.conf /etc/gdm3/daemon.conf; do   # Ubuntu uses custom.
     report "GDM auto-login is on for '$(val "$G" AutomaticLogin)' in $G. CyberPatriot images log you in automatically on purpose - do not change this unless the README says so"
   else ok "GDM auto-login is off in $G"; fi
 done
+# GDM (Debian keeps it in daemon.conf, Ubuntu in custom.conf): no root at the greeter, no XDMCP. The pam_succeed_if
+# line in every gdm-* PAM file refuses root even if a greeter setting is missed. All three scored on a State-round
+# Debian image. Only applied while GDM is the display manager.
+GDMC=""; for G in /etc/gdm3/daemon.conf /etc/gdm3/custom.conf; do [[ -f $G ]] && { GDMC=$G; break; }; done
+if [[ -n $GDMC && ${DM_HARDEN,,} != no ]]; then
+  ini_get() { # file section key -> value
+    awk -v s="[$2]" -v k="$3" 'BEGIN{IGNORECASE=1} /^[[:space:]]*\[/ {in_s = (tolower($1)==tolower(s))} in_s && /^[[:space:]]*[^#;[:space:]]/ {
+         n=index($0,"="); kk=substr($0,1,n-1); gsub(/[[:space:]]/,"",kk); if (n && tolower(kk)==tolower(k)) {v=substr($0,n+1); gsub(/^[[:space:]]+|[[:space:]]+$/,"",v)} } END{print v}' "$1"
+  }
+  ini_set() { # file section key value: replaces the key in its section, or adds it (and the section)
+    backup_file "$1"
+    python3 -I - "$1" "$2" "$3" "$4" <<'PY'
+import re, sys
+f, sec, key, val = sys.argv[1:]
+lines = open(f).read().split("\n")
+out, in_s, done, seen = [], False, False, False
+for ln in lines:
+    m = re.match(r"\s*\[(.+?)\]", ln)
+    if m:
+        if in_s and not done:
+            i = len(out)
+            while i and not out[i - 1].strip(): i -= 1
+            out.insert(i, f"{key}={val}"); done = True
+        in_s = m.group(1).lower() == sec.lower(); seen |= in_s
+    elif in_s and not done and re.match(r"\s*#?\s*" + re.escape(key) + r"\s*=", ln, re.I):
+        out.append(f"{key}={val}"); done = True; continue
+    out.append(ln)
+if not done:
+    if in_s:
+        i = len(out)
+        while i and not out[i - 1].strip(): i -= 1
+        out.insert(i, f"{key}={val}")
+    else: out += ([""] if out and out[-1] else []) + [f"[{sec}]", f"{key}={val}"]
+open(f, "w").write("\n".join(out).rstrip("\n") + "\n")
+PY
+  }
+  for kv in security:AllowRoot:false xdmcp:Enable:false; do
+    IFS=: read -r sec key want <<<"$kv"
+    cur=$(ini_get "$GDMC" "$sec" "$key")
+    if [[ ${cur,,} == "$want" ]]; then ok "GDM [$sec] $key=$want"
+    else fix "GDM: [$sec] $key=$want in $GDMC (was ${cur:-unset}) [State-round Debian]" ini_set "$GDMC" "$sec" "$key" "$want"; fi
+  done
+  for P in /etc/pam.d/gdm-*; do
+    [[ -f $P ]] || continue
+    if grep -Eq '^[[:space:]]*auth[[:space:]]+(required|requisite)[[:space:]]+pam_succeed_if\.so[[:space:]]+user[[:space:]]+!=[[:space:]]+root' "$P"; then
+      ok "$(basename "$P"): root is refused"
+    elif grep -Eq '^[[:space:]]*#[[:space:]]*auth[[:space:]]+required[[:space:]]+pam_succeed_if\.so[[:space:]]+user[[:space:]]+!=[[:space:]]+root' "$P"; then
+      fix "$(basename "$P"): uncomment the pam_succeed_if 'user != root' line" safe_sed "$P" pam_sane 's/^[[:space:]]*#[[:space:]]*(auth[[:space:]]+required[[:space:]]+pam_succeed_if\.so[[:space:]]+user[[:space:]]+!=[[:space:]]+root.*)/\1/'
+    else
+      fix "$(basename "$P"): add 'auth required pam_succeed_if.so user != root quiet_success' as the first auth line" safe_sed "$P" pam_sane '0,/^[[:space:]]*auth[[:space:]]/s//auth\trequired\tpam_succeed_if.so user != root quiet_success\n&/'
+    fi
+  done
+fi
 if [[ -d /etc/lightdm ]]; then
   LFILES=(/etc/lightdm/lightdm.conf /etc/lightdm/lightdm.conf.d/*.conf /usr/share/lightdm/lightdm.conf.d/*.conf)
   guest_off=0
@@ -36,9 +89,23 @@ if [[ -d /etc/lightdm ]]; then
     al=$(val "$f" autologin-user); [[ -n $al ]] && report "$f: LightDM auto-login for '$al' - images do this on purpose; leave unless the README says otherwise"
     [[ $(val "$f" greeter-show-manual-login) == false ]] && report "$f: greeter-show-manual-login=false"
   done
-  write_guest() { mkdir -p /etc/lightdm/lightdm.conf.d && printf '[Seat:*]\nallow-guest=false\n' >/etc/lightdm/lightdm.conf.d/50-cp-no-guest.conf; }
-  if (( guest_off )); then ok "LightDM guest session is off"
-  else fix "switch off the LightDM guest session (new file /etc/lightdm/lightdm.conf.d/50-cp-no-guest.conf) [LightDM documentation; not in the keys, untested for score]" write_guest; fi
+  # Seat settings. A scorer usually reads lightdm.conf itself, so each key is set there in [Seat:*] (any active
+  # copy elsewhere is set to the same value). greeter-hide-users and allow-guest scored on a State-round Mint image.
+  # A drop-in that sets the opposite is edited too, since drop-ins are read after lightdm.conf.
+  LDC=/etc/lightdm/lightdm.conf; [[ -f $LDC ]] || { is_apply && printf '[Seat:*]\n' >"$LDC"; }
+  if [[ ${DM_HARDEN,,} != no ]]; then
+    for kv in allow-guest=false greeter-allow-guest=false greeter-hide-users=true greeter-show-remote-login=false xserver-allow-tcp=false; do
+      k=${kv%%=*}; want=${kv#*=}; bad=()
+      for f in "${LFILES[@]}"; do
+        [[ -f $f && $f != "$LDC" ]] || continue
+        v=$(val "$f" "$k"); [[ -n $v && ${v,,} != "$want" ]] && bad+=("$f")
+      done
+      cur=$(val "$LDC" "$k")
+      if [[ ${cur,,} == "$want" && ${#bad[@]} -eq 0 ]]; then ok "LightDM $k=$want"; continue; fi
+      lset() { local f; for f in "$@"; do if grep -Eq "^[[:space:]]*#?[[:space:]]*$k[[:space:]]*=" "$f"; then backup_file "$f"; sed -E -i "s|^[[:space:]]*#?[[:space:]]*$k[[:space:]]*=.*|$k=$want|" "$f"; else backup_file "$f"; awk -v l="$k=$want" '{print} /^\[Seat:\*\]/ && !d {print l; d=1}' "$f" >"$f.cp" && cat "$f.cp" >"$f" && rm -f "$f.cp"; grep -q "^$k=" "$f" || printf '[Seat:*]\n%s\n' "$k=$want" >>"$f"; fi; done; }
+      fix "LightDM: $k=$want in $LDC${bad:+ and ${bad[*]}} (was ${cur:-unset})" lset "$LDC" "${bad[@]}"
+    done
+  elif (( ! guest_off )); then report "LightDM guest session is not switched off (DM_HARDEN=no)"; fi
 fi
 
 CP_CAT="BROWSER"
