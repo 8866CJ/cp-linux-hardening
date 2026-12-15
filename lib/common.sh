@@ -190,9 +190,10 @@ is_self()        { [[ $1 == "$INVOKER" || $1 == "$SELF_USER" ]]; }
 
 human_users() { awk -F: -v min="$UID_MIN" '$3>=min && $3<60000 {print $1}' /etc/passwd; }
 
-# Anything belonging to the CyberPatriot scoring engine is never touched.
+# Anything belonging to the CyberPatriot scoring engine, or to Bluefire's (the practice images' engine:
+# /opt/bluefire, bluefire-engine.service), is never touched.
 is_protected_path() {
-  case "${1,,}" in */cyberpatriot*|*/ccs*|*ccsclient*|*scoring*report*|*uniqueid*) return 0 ;; esac
+  case "${1,,}" in */cyberpatriot*|*/ccs*|*ccsclient*|*scoring*report*|*uniqueid*|*bluefire*) return 0 ;; esac
   return 1
 }
 
@@ -213,7 +214,7 @@ svc_key() { # normalise a service name for comparison only
 
 is_protected_service() {
   local k e; k=$(svc_key "$1")
-  case $k in *ccs*|*cyberpatriot*|*scoring*) return 0 ;; esac
+  case $k in *ccs*|*cyberpatriot*|*scoring*|*bluefire*) return 0 ;; esac
   for e in "${REQUIRED_SERVICES[@]}"; do [[ $(svc_key "$e") == "$k" ]] && return 0; done
   return 1
 }
@@ -234,7 +235,7 @@ svc_packages() { # packages that provide a required service
 
 is_protected_pkg() {
   local p=$1 e pat
-  case ${p,,} in sudo|*ccs*|*cyberpatriot*) return 0 ;; esac
+  case ${p,,} in sudo|*ccs*|*cyberpatriot*|*bluefire*) return 0 ;; esac
   for e in "${REQUIRED_PACKAGES[@]}" "${INSTALL_PACKAGES[@]}"; do
     # shellcheck disable=SC2053
     [[ $p == $e || $p == "$e":* ]] && return 0

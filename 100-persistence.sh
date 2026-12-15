@@ -116,7 +116,7 @@ done
 for f in /home/*/.config/autostart/* /root/.config/autostart/*; do
   [[ -f $f ]] || continue
   is_protected_path "$f" && continue
-  grep -qi 'cyberpatriot\|ccs' "$f" 2>/dev/null && continue
+  grep -qi 'cyberpatriot\|ccs\|bluefire' "$f" 2>/dev/null && continue
   report "user autostart entry $f : $(grep -m1 '^Exec=' "$f" 2>/dev/null)"
 done
 

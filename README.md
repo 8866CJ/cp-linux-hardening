@@ -122,7 +122,7 @@ The scripts refuse to add, remove or change any user when both user lists are em
 
 - **Audit is the default.** Audit takes no backups and edits nothing.
 - **Forensics gate.** Until `FORENSICS_DONE="yes"`, apply will not delete users, media or packages, kill listeners, or edit cron.
-- **Protected.** Anything in `REQUIRED_SERVICES`, `REQUIRED_PACKAGES` or `INSTALL_PACKAGES`; `sudo`; your own account; and anything whose path or name contains `CyberPatriot`, `CCS`, or `scoring report`.
+- **Protected.** Anything in `REQUIRED_SERVICES`, `REQUIRED_PACKAGES` or `INSTALL_PACKAGES`; `sudo`; your own account; and anything whose path or name contains `CyberPatriot`, `CCS`, `scoring report`, or `bluefire` (the scoring engine on Bluefire practice images).
 - **Validated before use.** `sshd_config` with `sshd -t`; PAM files with a structural check (there is no official PAM validator) and restored from backup if `pam-auth-update` produces something unusable; sudoers is never edited, only checked with `visudo -c`.
 - **Idempotent.** Each change is preceded by a check of the current state, so a second run reports `OK`.
 
