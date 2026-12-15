@@ -77,6 +77,12 @@ DM_HARDEN="yes"
 # Groups only administrators may be in (members not in AUTHORIZED_ADMINS are removed when the user lists are set).
 ADMIN_ONLY_GROUPS=(adm lpadmin)
 
+# Chromium/Chrome/Brave/Edge profiles of every user: content settings set to "allow" for pop-ups, intrusive ads
+# (subresource_filter), automatic downloads and mixed content go back to "block"; Safe Browsing back on.
+# The browser rewrites its profile on exit, so a running browser of that user is closed first.
+CHROMIUM_PROFILE_HARDEN="yes"
+CHROMIUM_CLOSE="yes"
+
 # ---- Application servers (only those in REQUIRED_SERVICES are changed) ----
 # Apache: ServerTokens Prod, ServerSignature Off, TraceEnable Off; configtest and a site check, rolled back on failure.
 APACHE_HARDEN="yes"

@@ -116,6 +116,74 @@ done
 report "Firefox settings are per user and are done in the browser: Settings > Privacy & Security (block pop-ups, warn on add-on installs, block dangerous downloads, HTTPS-only). No key has scored these yet."
 snap list firefox >/dev/null 2>&1 && report "Firefox is installed as a snap. The CP17 README required the Mozilla PPA version instead - read the README before changing anything"
 
+section "Chromium and Chrome profiles (every user)"
+# A profile's Preferences file holds per-user content settings (0 default, 1 allow, 2 block). A State-round Mint
+# image scored "Chromium blocks intrusive ads" from profile.default_content_setting_values.subresource_filter in the
+# auto-login user's Preferences: 1 had been planted, only 2 passed, and managed policies did not satisfy it.
+# The browser rewrites Preferences when it exits, so the user's browser is closed first (CHROMIUM_CLOSE).
+CHR_BLOCK=(popups subresource_filter ads automatic_downloads mixed_script)
+mapfile -t PREFS < <(find /home /root -maxdepth 6 -path '*/.config/*' -name Preferences \( -path '*/chromium/*' -o -path '*/google-chrome*/*' -o -path '*/BraveSoftware/*' -o -path '*/microsoft-edge*/*' \) 2>/dev/null)
+chr_scan() { # file -> lines "key value" for the settings that need a change, plus info lines prefixed with #
+  python3 -I - "$1" "${CHR_BLOCK[@]}" <<'PY'
+import json, sys
+f, block = sys.argv[1], sys.argv[2:]
+try: d = json.load(open(f))
+except Exception as e: print(f"# unreadable: {e}"); sys.exit()
+dc = d.get("profile", {}).get("default_content_setting_values", {})
+for k, v in sorted(dc.items()): print(f"# default_content_setting_values.{k} = {v}")
+for k in block:
+    if dc.get(k) == 1: print(f"profile.default_content_setting_values.{k} 2")
+ex = d.get("profile", {}).get("content_settings", {}).get("exceptions", {})
+for k in block:
+    for site, val in (ex.get(k) or {}).items():
+        if isinstance(val, dict) and val.get("setting") == 1: print(f"# exception: {k} allowed for {site}")
+sb = d.get("safebrowsing", {})
+if sb.get("enabled") is False: print("safebrowsing.enabled true")
+for path in ("https_only_mode_enabled", "credentials_enable_service"):
+    if path in d: print(f"# {path} = {d[path]}")
+if d.get("download", {}).get("prompt_for_download") is False: print("# download.prompt_for_download = false")
+ext = d.get("extensions", {}).get("settings", {})
+for eid, e in ext.items():
+    m = e.get("manifest", {})
+    if m.get("name") and e.get("location") not in (5, 10): print(f"# extension {eid}: {m.get('name')} (location {e.get('location')})")
+hp = d.get("homepage"); su = d.get("session", {}).get("startup_urls")
+if hp: print(f"# homepage = {hp}")
+if su: print(f"# startup_urls = {su}")
+PY
+}
+chr_apply() { # file key value ...
+  local f=$1 owner; shift
+  owner=$(stat -c %U "$f")
+  if pgrep -u "$owner" -f '(chromium|chrome|brave|msedge)' >/dev/null; then
+    [[ ${CHROMIUM_CLOSE,,} == no ]] && { echo "the browser of $owner is running and CHROMIUM_CLOSE=no; it would overwrite the change"; return 1; }
+    pkill -u "$owner" -f '(chromium|chrome|brave|msedge)'; sleep 3; pkill -9 -u "$owner" -f '(chromium|chrome|brave|msedge)' 2>/dev/null; sleep 1
+  fi
+  backup_file "$f"
+  python3 -I - "$f" "$@" <<'PY'
+import json, sys
+f, kv = sys.argv[1], sys.argv[2:]
+d = json.load(open(f))
+for k, v in zip(kv[0::2], kv[1::2]):
+    cur = d; parts = k.split(".")
+    for p in parts[:-1]: cur = cur.setdefault(p, {})
+    cur[parts[-1]] = json.loads(v)
+with open(f, "r+") as fh:   # same inode: owner and mode stay
+    fh.seek(0); json.dump(d, fh, separators=(",", ":")); fh.truncate()
+PY
+}
+if (( ${#PREFS[@]} == 0 )); then info "no Chromium-family browser profiles found"; fi
+for f in "${PREFS[@]}"; do
+  is_protected_path "$f" && continue
+  todo=()
+  while IFS= read -r l; do
+    if [[ $l == '#'* ]]; then info "$f: ${l#\# }"; else todo+=($l); fi
+  done < <(chr_scan "$f")
+  if (( ${#todo[@]} )) && [[ ${CHROMIUM_PROFILE_HARDEN,,} != no ]]; then
+    fix "browser profile $f: $(printf '%s=%s ' "${todo[@]}") (1 allow -> 2 block) [State-round Mint]" chr_apply "$f" "${todo[@]}"
+  elif (( ${#todo[@]} )); then report "browser profile $f needs: ${todo[*]} (CHROMIUM_PROFILE_HARDEN=no)"
+  else ok "browser profile $f: no content setting allows what should be blocked"; fi
+done
+
 CP_CAT="APP-CONFIG"
 section "Application settings for installed servers (report only; change them by hand, then restart the service)"
 reviewed() { # service label : only review settings of services the README requires
