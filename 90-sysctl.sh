@@ -55,6 +55,51 @@ else
   skip "extras not applied (SYSCTL_EXTRA is not yes)"
 fi
 
+# Per-interface copies. net.ipv4.conf.all/default do not change interfaces that already exist (lo, ens18 keep the
+# kernel default), and a scorer that reads every /proc/sys/net/ipv4/conf/*/ entry sees them. On a State-round Mint
+# image send_redirects only scored once every interface was 0, and it fell back after a reboot until a boot-time
+# unit set each interface after the network was up. So: the running values, a oneshot unit, and ufw's sysctl.conf.
+section "Per-interface settings (every /proc/sys/net/ipv4/conf/*)"
+IFACE_KEYS=(send_redirects=0 accept_redirects=0 secure_redirects=0 accept_source_route=0 log_martians=1)
+[[ ${SYSCTL_EXTRA,,} == yes ]] && IFACE_KEYS+=(rp_filter=1)
+if [[ ${SYSCTL_PER_INTERFACE,,} != no ]]; then
+  bad=()
+  for d in /proc/sys/net/ipv4/conf/*/; do
+    i=$(basename "$d")
+    for kv in "${IFACE_KEYS[@]}"; do
+      [[ -f $d${kv%%=*} ]] || continue
+      [[ $(cat "$d${kv%%=*}") == "${kv#*=}" ]] || bad+=("$i/${kv%%=*}")
+    done
+  done
+  UNIT=/etc/systemd/system/cp-sysctl-interfaces.service
+  SCRIPT=/usr/local/sbin/cp-sysctl-interfaces
+  write_iface_unit() {
+    {
+      echo '#!/bin/sh'
+      echo '# Written by cp-linux-hardening 90-sysctl.sh: the per-interface values sysctl.conf cannot reach.'
+      echo 'for d in /proc/sys/net/ipv4/conf/*/; do'
+      for kv in "${IFACE_KEYS[@]}"; do echo "  [ -w \"\${d}${kv%%=*}\" ] && echo ${kv#*=} > \"\${d}${kv%%=*}\""; done
+      echo 'done'; echo 'exit 0'
+    } >"$SCRIPT" && chmod 755 "$SCRIPT"
+    printf '[Unit]\nDescription=Per-interface IPv4 hardening (cp-linux-hardening)\nAfter=network-online.target ufw.service\nWants=network-online.target\n\n[Service]\nType=oneshot\nExecStart=%s\nRemainAfterExit=yes\n\n[Install]\nWantedBy=multi-user.target\n' "$SCRIPT" >"$UNIT"
+    systemctl daemon-reload && systemctl enable cp-sysctl-interfaces.service && "$SCRIPT"
+  }
+  if (( ${#bad[@]} )) || [[ ! -f $UNIT ]]; then
+    fix "set ${IFACE_KEYS[*]} on every interface now and at every boot ($UNIT) [State-round Mint]; was off: ${bad[*]:-none}" write_iface_unit
+  else ok "every interface has ${IFACE_KEYS[*]}, and $UNIT keeps it after a reboot"; fi
+  for kv in "${IFACE_KEYS[@]}"; do want "net.ipv4.conf.all.${kv%%=*}" "${kv#*=}" "per-interface" explicit; want "net.ipv4.conf.default.${kv%%=*}" "${kv#*=}" "per-interface" explicit; done
+  U=/etc/ufw/sysctl.conf
+  if [[ -f $U ]]; then
+    for kv in "${IFACE_KEYS[@]}"; do
+      for scope in all default; do
+        k="net/ipv4/conf/$scope/${kv%%=*}"; cur=$(grep -E "^[[:space:]]*${k}[[:space:]]*=" "$U" | tail -1 | cut -d= -f2 | tr -d '[:space:]')
+        [[ $cur == "${kv#*=}" ]] && continue
+        fix "$k=${kv#*=} in $U (ufw re-applies this file when it starts; was ${cur:-unset})" kv_eq_set "$U" "$k" "${kv#*=}"
+      done
+    done
+  fi
+fi
+
 if (( NEED_LOAD )); then
   fix "load the settings (sysctl --system)" sysctl --system
   for k in net.ipv4.tcp_syncookies kernel.randomize_va_space net.ipv4.ip_forward; do info "now running: $k = $(sysctl -n $k 2>/dev/null)"; done

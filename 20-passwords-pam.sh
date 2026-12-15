@@ -71,6 +71,19 @@ set_pam_opt 'pam_pwquality\.so' pam_pwquality.so minlen "$PASS_MINLEN" \
   || info "pam_pwquality is not in use (libpam-pwquality not installed); length is set on pam_unix.so only"
 set_pam_opt 'pam_unix\.so' pam_unix.so minlen "$PASS_MINLEN" || err "no pam_unix.so line in $CPW"
 set_pam_opt 'pam_unix\.so' pam_unix.so remember "$PASS_REMEMBER"
+# Character classes: credit=-1 means "at least one". Scored on a State-round Mint image (with minlen).
+if grep -Eq '^[^#]*pam_pwquality\.so' "$CPW" && [[ ${PASS_CLASSES,,} != no ]]; then
+  for k in ucredit lcredit dcredit ocredit; do
+    cur=$(awk -v k="$k" '/^[[:space:]]*#/ {next} /pam_pwquality\.so/ {for (i=1;i<=NF;i++) if (index($i,k"=")==1) v=substr($i,length(k)+2)} END{print v}' "$CPW")
+    if [[ $cur =~ ^-[1-9]$ ]]; then ok "pam_pwquality.so has $k=$cur"
+    else fix "set $k=-1 on pam_pwquality.so in $CPW (was ${cur:-unset}): at least one of that character class" safe_sed "$CPW" pam_sane "$(pam_opt_script 'pam_pwquality\.so' "$k" -1)"; fi
+  done
+fi
+# obscure: pam_unix's own check against palindromes, case-only and rotated changes of the old password.
+if grep -Eq '^[^#]*pam_unix\.so' "$CPW"; then
+  if grep -Eq '^[^#]*pam_unix\.so.*[[:space:]]obscure\b' "$CPW"; then ok "pam_unix.so has obscure"
+  else fix "add obscure to pam_unix.so in $CPW" safe_sed "$CPW" pam_sane '/^[^#]*pam_unix\.so/ { /[[:space:]]obscure([[:space:]]|$)/! s/[[:space:]]*$/ obscure/ }'; fi
+fi
 
 # ---------- login.defs ----------
 CP_CAT="PASSWORDS"
@@ -130,6 +143,18 @@ while IFS=: read -r u h _; do
 done </etc/shadow
 
 # ---------- per-user maximum age ----------
+section "Minimum age and warning per user"
+# login.defs only applies to accounts created later. A State-round Mint image scored "user X has a minimum password
+# age" separately, which reads that user's own shadow field.
+while read -r u; do
+  IFS=: read -r _ _ _ min _ warn _ < <(getent shadow "$u")
+  todo=()
+  [[ $min =~ ^[0-9]+$ ]] && (( min >= 1 )) || todo+=(-m "$PASS_MIN_DAYS")
+  [[ $warn =~ ^[0-9]+$ ]] && (( warn >= 7 )) || todo+=(-W 7)
+  if (( ${#todo[@]} )); then backup_file /etc/shadow; fix "chage ${todo[*]} $u (min ${min:-unset}, warn ${warn:-unset})" chage "${todo[@]}" "$u"
+  else ok "$u: minimum age $min, warning $warn days"; fi
+done < <(human_users)
+
 section "Maximum password age per user"
 today=$(( $(date +%s) / 86400 ))
 while read -r u; do
