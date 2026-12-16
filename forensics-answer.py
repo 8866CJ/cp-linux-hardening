@@ -9,6 +9,7 @@ the IP in failed logins, the package that owns a program, ...), gathers the evid
                ruler is never touched; a backup copy goes to /root/cp-state/forensics-backup)
 Nothing else on the system is changed. Run as root:  sudo python3 -I forensics-answer.py [--apply] [FILE...]
 A question it cannot classify, or with no single answer, is left blank and listed for a human.
+Works on Linux (ss, dpkg, journalctl) and FreeBSD (sockstat, pkg which, /var/cron/tabs, bzip2/xz/zstd-rotated logs).
 """
 import base64, binascii, codecs, glob, grp, hashlib, os, pwd, re, shutil, subprocess, sys, time
 
@@ -16,6 +17,7 @@ APPLY = "--apply" in sys.argv
 FILES = [a for a in sys.argv[1:] if not a.startswith("--")]
 BLANK_RE = re.compile(r"^\s*ANSWER:\s*(<.*>)?\s*$", re.I)
 PROTECT = re.compile(r"ccs|cyberpatriot|bluefire|scoring", re.I)
+FREEBSD = sys.platform.startswith("freebsd")
 
 
 def sh(cmd, timeout=60):
@@ -79,9 +81,34 @@ def path_in(q):
     return None
 
 
+def proc_cmdline(pid):
+    if FREEBSD:  # no /proc by default
+        return sh(["ps", "-ww", "-o", "args=", "-p", pid]).strip()
+    try:
+        return open(f"/proc/{pid}/cmdline", "rb").read().replace(b"\0", b" ").decode(errors="replace")
+    except OSError:
+        return ""
+
+
+def parse_sockstat(text):
+    """sockstat -46l output -> [(port, program, pid)]. Columns: USER COMMAND PID FD PROTO LOCAL FOREIGN."""
+    out = []
+    for l in text.splitlines():
+        f = l.split()
+        if len(f) < 6 or f[0] == "USER":
+            continue
+        port = re.split(r"[:.]", f[5])[-1]
+        out.append((port, f[1] if f[1] != "?" else "", f[2] if f[2].isdigit() else ""))
+    return out
+
+
 def listeners():
     """[(port, program, cmdline, pid)] for every listening socket."""
     out = []
+    if FREEBSD:
+        for port, prog, pid in parse_sockstat(sh(["sockstat", "-46l"])):
+            out.append((port, prog, proc_cmdline(pid) if pid else "", pid))
+        return out
     for l in sh(["ss", "-H", "-tulnp"]).splitlines():
         f = l.split()
         if len(f) < 5:
@@ -110,7 +137,8 @@ def backdoor_ports():
     # Not running now: read what would start it.
     texts = []
     for f in glob.glob("/etc/cron*/*") + ["/etc/crontab", "/etc/rc.local"] + glob.glob("/var/spool/cron/crontabs/*") + \
-            glob.glob("/etc/systemd/system/*.service") + glob.glob("/home/*/.config/autostart/*") + glob.glob("/etc/profile.d/*"):
+            glob.glob("/etc/systemd/system/*.service") + glob.glob("/home/*/.config/autostart/*") + glob.glob("/etc/profile.d/*") + \
+            (BSD_STARTUP() if FREEBSD else []):
         try:
             texts += [(f, l) for l in open(f, errors="replace") if not l.lstrip().startswith("#")]
         except OSError:
@@ -122,6 +150,17 @@ def backdoor_ports():
                 if 1 <= int(m.group(1)) <= 65535:
                     found.add(m.group(1))
     return found, "from start-up files: " + ", ".join(sorted(found))
+
+
+def BSD_STARTUP():
+    """FreeBSD places a backdoor can start from: cron tabs, rc scripts and rc.conf, shell start-up files."""
+    fs = glob.glob("/var/cron/tabs/*") + glob.glob("/usr/local/etc/cron.d/*") + glob.glob("/usr/local/etc/rc.d/*") + \
+        ["/etc/rc.conf", "/etc/rc.conf.local", "/etc/rc.shutdown.local", "/etc/profile", "/etc/csh.cshrc", "/etc/csh.login",
+         "/root/.profile", "/root/.shrc", "/root/.cshrc", "/root/.login"] + \
+        glob.glob("/usr/local/etc/periodic/*/*") + glob.glob("/usr/local/etc/xdg/autostart/*")
+    for n in (".profile", ".shrc", ".cshrc", ".login", ".bashrc", ".bash_profile", ".xinitrc", ".xsession"):
+        fs += glob.glob(f"/home/*/{n}") + glob.glob(f"/usr/home/*/{n}")
+    return fs
 
 
 def decode_candidates(s):
@@ -157,10 +196,17 @@ def decode_candidates(s):
     return out
 
 
+BSD_DECOMP = {".gz": "zcat", ".bz2": "bzcat", ".xz": "xzcat", ".zst": "zstdcat"}
+
+
 def logs(globs):
     text = ""
     for g in globs:
         for f in sorted(glob.glob(g)):
+            ext = os.path.splitext(f)[1]
+            if FREEBSD and ext in BSD_DECOMP:  # newsyslog compresses with bzip2, xz or zstd as well as gzip
+                text += sh([BSD_DECOMP[ext], f])
+                continue
             text += sh(["zcat", "-f", f]) if f.endswith(".gz") else open(f, errors="replace").read() if os.path.isfile(f) else ""
     return text
 
@@ -258,6 +304,8 @@ def s_group(q):
 def s_failed_ip(q):
     t = logs(["/var/log/auth.log*", "/var/log/secure*"]) + sh("journalctl -q --no-pager -o cat _COMM=sshd 2>/dev/null", 120)
     ips = re.findall(r"(?:Failed password|authentication failure|Invalid user).*?(?:from|rhost=)\s*(\d+\.\d+\.\d+\.\d+)", t)
+    if FREEBSD:  # FreeBSD's sshd logs keyboard-interactive/PAM failures, not "Failed password"
+        ips += re.findall(r"(?:Failed keyboard-interactive/pam|PAM: Authentication error|error: PAM:).*?from\s+(\d+\.\d+\.\d+\.\d+)", t)
     if not ips:
         return [], "no failed logins in the logs"
     top = max(set(ips), key=ips.count)
@@ -267,6 +315,11 @@ def s_failed_ip(q):
 def s_package(q):
     for t in quoted_tokens(q) + re.findall(r"\b([\w.+\-]{2,})\b", q):
         p = t if t.startswith("/") else which(t)
+        if p and FREEBSD:
+            out = sh(["pkg", "which", "-q", p]).strip().splitlines()
+            if out and "not found" not in out[0]:
+                return [re.sub(r"-[^-]+$", "", out[0].strip())], f"pkg which {p}: {out[0].strip()}"
+            continue
         if p:
             out = sh(["dpkg", "-S", p]).split(":")[0].strip()
             if out:
@@ -276,7 +329,7 @@ def s_package(q):
 
 def s_cron_user(q):
     users = set()
-    for f in glob.glob("/var/spool/cron/crontabs/*"):
+    for f in glob.glob("/var/cron/tabs/*" if FREEBSD else "/var/spool/cron/crontabs/*"):
         try:
             if re.search(r"\b(nc|ncat|netcat|socat|python[\d.]*|bash -i|/dev/tcp)\b", open(f, errors="replace").read()):
                 users.add(os.path.basename(f))
