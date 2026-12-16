@@ -180,8 +180,22 @@ else info "root has a password set (the README usually says never log in as root
 # ---------- hunting ----------
 section "Hunting: UID 0, duplicate IDs, shells"
 uid0=$(awk -F: '$3==0 && $1!="root" {print $1}' /etc/passwd | tr '\n' ' ')
-if [[ -n $uid0 ]]; then report "UID 0 accounts other than root: $uid0- remove the account or give it a normal UID by hand"
-else ok "root is the only UID 0 account"; fi
+if [[ -z $uid0 ]]; then ok "root is the only UID 0 account"
+else
+  for u in $uid0; do
+    # A second UID 0 account is root under another name. It is deleted when the user lists are known and it is not
+    # listed; userdel needs -f because every root process "uses" UID 0. Its home is kept and reported.
+    if (( USER_CHANGES_OK )) && ! is_authorized "$u" && ! is_self "$u"; then
+      home=$(getent passwd "$u" | cut -d: -f6)
+      if ! is_apply; then would "delete UID 0 account $u (root under another name; home $home kept)"; continue; fi
+      forensics_gate "delete UID 0 account $u" || continue
+      backup_accounts
+      fix "delete UID 0 account $u (root under another name)" userdel -f "$u" && [[ -n $home && $home != / && -d $home ]] && report "home of the deleted UID 0 account is still there: $home - read it, then remove by hand"
+    else
+      report "UID 0 account other than root: $u - remove the account or give it a normal UID by hand"
+    fi
+  done
+fi
 gid0=$(awk -F: '$4==0 && $1!="root" {print $1}' /etc/passwd | tr '\n' ' ')
 [[ -n $gid0 ]] && report "accounts whose primary group is root (GID 0): $gid0"
 dups=$(cut -d: -f3 /etc/passwd | sort | uniq -d | tr '\n' ' ')
@@ -197,9 +211,17 @@ while IFS=: read -r u _ uid _ _ _ shell; do
   esac
 done </etc/passwd
 
-# ---------- sudoers (report only: no key scored a sudoers item) ----------
+# ---------- sudoers ----------
+# NOPASSWD / !authenticate on a rule that is not a package's single-command rule is taken out (the rule stays and
+# asks for a password). Every edited file is checked with visudo -cf before it replaces the original. A NOPASSWD
+# removal scored on a State-round Mint image. Option SUDOERS_FIX.
 CP_CAT="SUDOERS"
-section "Sudoers (report only)"
+section "Sudoers"
+sudoers_strip() { # file: drop NOPASSWD: and !authenticate from active lines
+  local f=$1 t; t=$(mktemp /root/.cp-sudoers.XXXXXX) || return 1
+  sed -E '/^[[:space:]]*#/! { s/NOPASSWD:[[:space:]]*//g; s/(,[[:space:]]*)?!authenticate//g; s/Defaults[[:space:]]*$//; }' "$f" >"$t"
+  if visudo -cqf "$t"; then backup_file "$f"; cat "$t" >"$f"; rm -f "$t"; else echo "visudo rejects the edited $f; left unchanged"; rm -f "$t"; return 1; fi
+}
 if visudo -c >>"$CP_LOG" 2>&1; then ok "visudo -c: syntax is valid"; else err "visudo -c reports a syntax error - fix with visudo before anything else"; fi
 for f in /etc/sudoers /etc/sudoers.d/*; do
   [[ -f $f ]] || continue
@@ -209,6 +231,8 @@ for f in /etc/sudoers /etc/sudoers.d/*; do
       *NOPASSWD*|*'!authenticate'*)
         if [[ $f == /etc/sudoers.d/* && ! $line =~ NOPASSWD:[[:space:]]*ALL ]] && is_pkg_file "$f"; then
           info "$f (shipped by a package): no-password rule for one command: $line"
+        elif [[ ${SUDOERS_FIX,,} != no ]]; then
+          fix "$f: require a password again (remove NOPASSWD/!authenticate): $line" sudoers_strip "$f"
         else report "$f: no-password rule: $line"; fi ;;
       *'!env_reset'*|*visiblepw*|*timestamp_timeout=-1*|*'!requiretty'*) report "$f: weakened default: $line" ;;
       Defaults*|root*|%sudo*|%admin*|@include*|'#include'*) ;;

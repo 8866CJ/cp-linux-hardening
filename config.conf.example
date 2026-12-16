@@ -70,6 +70,10 @@ SYSCTL_EXTRA="yes"               # also apply the hardening values suggested in 
 SYSCTL_PER_INTERFACE="yes"       # redirects, source routing, martians on EVERY interface, now and at boot (oneshot unit) and in /etc/ufw/sysctl.conf
 ALLOW_IP_FORWARD="no"            # "yes" only if the README says this machine routes traffic
 
+# ---- Sudoers ----
+# Take NOPASSWD and !authenticate out of sudoers rules (package single-command rules are left alone).
+SUDOERS_FIX="yes"
+
 # ---- Display manager ----
 # GDM: [security] AllowRoot=false, [xdmcp] Enable=false, root refused in every /etc/pam.d/gdm-* file.
 # LightDM: no guest, hidden user list, no remote-login button, X server not on TCP.
