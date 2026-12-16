@@ -234,8 +234,10 @@ if command -v file >/dev/null; then
     done
 fi
 info "-- files that look like they hold passwords"
-grep -rlIiE --exclude-dir=.cache --exclude-dir=.mozilla --exclude-dir=.config --exclude-dir=.local --exclude='*.js' --exclude='*.css' --exclude='*.php' --exclude='*.html' \
-  '(password|passwd|pwd|secret|api[_-]?key)[[:space:]]*[:=][[:space:]]*[^[:space:]]{4,}' /usr/home /root /srv /usr/local/www /opt /tmp /var/tmp 2>/dev/null | head -30 |
+# Regular files only, under 2 MB: grep -r opens FIFOs too and blocked on one in a round for over 40 minutes.
+find /usr/home /home /root /srv /usr/local/www /opt /tmp /var/tmp \( -name .cache -o -name .mozilla -o -name .config -o -name .local \) -prune -o \
+    -type f -size -2M ! -name '*.js' ! -name '*.css' ! -name '*.php' ! -name '*.html' -print0 2>/dev/null |
+  timeout 300 xargs -0 grep -lIiE '(password|passwd|pwd|secret|api[_-]?key)[[:space:]]*[:=][[:space:]]*[^[:space:]]{4,}' 2>/dev/null | sort -u | head -30 |
   while IFS= read -r f; do is_protected_path "$f" || flag 2 "file with what looks like a password: $f"; done
 
 # ===================================================================================================================
