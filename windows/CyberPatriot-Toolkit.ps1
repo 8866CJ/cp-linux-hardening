@@ -695,7 +695,7 @@ function Get-BadPolEntries([string[]]$Area = @('Defender', 'Update'), $Path = "$
         @('\\Policies\\Microsoft\\WindowsFirewall\\\w+Profile$', '^EnableFirewall$', 'eq', 0, 1))
     foreach ($e in (Read-PolFile $Path)) {
         $dw = if ($e.Type -eq 4 -and $e.Data.Length -ge 4) { [BitConverter]::ToInt32($e.Data, 0) } else { $null }
-        if ('Defender' -in $Area -and $e.Key -match '(?i)\\Policies\\Microsoft\\Windows Defender(\\|$)' -and (($e.Name -match '(?i)^Disable' -and $dw -ne 0) -or $e.Key -match '(?i)\\Exclusions(\\|$)')) { $e }
+        if ('Defender' -in $Area -and $e.Key -match '(?i)\\Policies\\Microsoft\\Windows Defender(\\|$)' -and (($e.Name -match '(?i)^Disable' -and $dw -ne 0) -or ($e.Key -match '(?i)\\Exclusions(\\|$)' -and $e.Name -notmatch 'CyberPatriot|CCSClient|Bluefire'))) { $e }   # never the scoring engine's exclusion
         elseif ('Update' -in $Area -and $e.Key -match '(?i)\\WindowsUpdate\\AU$' -and (($e.Name -eq 'NoAutoUpdate' -and $dw -ne 0) -or $e.Name -like '`*`*del.*')) { $e }
         elseif ('Update' -in $Area -and $e.Key -match '(?i)\\Policies\\Microsoft\\Windows\\WindowsUpdate$' -and $e.Name -match '(?i)^(DisableWindowsUpdateAccess|SetDisableUXWUAccess|DoNotConnectToWindowsUpdateInternetLocations)$' -and $dw -ne 0) { $e }
         elseif ('Security' -in $Area -and $null -ne $dw) {

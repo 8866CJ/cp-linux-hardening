@@ -168,14 +168,12 @@ Describe 'Registry.pol (W-P6, W-S6)' {
         $bad | Should -Not -Contain 'DisableFoo'
     }
     It 'keeps the CyberPatriot scoring-engine exclusion in the policy file, removes the others (W-S6)' {
-        Assert-Known 'F-WIN-POLEXCL' 'Get-BadPolEntries flags every Defender policy exclusion, including the C:\CyberPatriot one the README says must stay' {
-            New-PolFile $Pol @(
-                (New-PolEntry 'Software\Policies\Microsoft\Windows Defender\Exclusions\Paths' 'C:\CyberPatriot' 4 ([BitConverter]::GetBytes(0))),
-                (New-PolEntry 'Software\Policies\Microsoft\Windows Defender\Exclusions\Paths' 'C:\Games' 4 ([BitConverter]::GetBytes(0))))
-            $bad = @(Get-BadPolEntries @('Defender') $Pol | ForEach-Object { $_.Name })
-            $bad | Should -Contain 'C:\Games'
-            $bad | Should -Not -Contain 'C:\CyberPatriot'
-        }
+        New-PolFile $Pol @(
+            (New-PolEntry 'Software\Policies\Microsoft\Windows Defender\Exclusions\Paths' 'C:\CyberPatriot' 4 ([BitConverter]::GetBytes(0))),
+            (New-PolEntry 'Software\Policies\Microsoft\Windows Defender\Exclusions\Paths' 'C:\Games' 4 ([BitConverter]::GetBytes(0))))
+        $bad = @(Get-BadPolEntries @('Defender') $Pol | ForEach-Object { $_.Name })
+        $bad | Should -Contain 'C:\Games'
+        $bad | Should -Not -Contain 'C:\CyberPatriot'
     }
     It 'Remove-BadPolEntries leaves a valid file with every other entry intact (a backup is made)' {
         function gpupdate { }

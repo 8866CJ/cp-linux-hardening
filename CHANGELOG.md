@@ -10,6 +10,7 @@ Nothing pending on main.
 
 ### 2026-12-16
 
+- Windows (CyberPatriot-Toolkit): the Group Policy file cleanup keeps a Defender exclusion for the scoring engine (CyberPatriot, CCSClient, Bluefire) instead of removing every policy exclusion. Finding F-WIN-POLEXCL from the independent test suite.
 - The `windows` branch is merged into `main`: one branch now holds the Linux, FreeBSD and Windows scripts, and AGENTS.md, the README and this log cover all three. Merge commit.
 - Linux/FreeBSD blind-round fixes (PR #14): a world-writable config is tightened instead of refused; plants in login.defs/login.conf, sshd drop-ins, PAM su/sshd, sudo env_keep, systemd generators and drop-ins, udev, APT hooks, ld.so.conf.d, anacron, trojaned ss, late sysctl.d, polkit, autostart, update-motd.d, mozilla.cfg, LibreOffice, Thunderbird and Samba are fixed; new forensics-answer.py solvers; pam_sane accepts @include; apt waits for the dpkg lock and retries a stale index; a package listed to install and remove stops --apply; UPGRADE_MODE=targeted is the default. `952721f`..`47b13fd`
 
