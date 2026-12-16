@@ -94,8 +94,9 @@ case ${mode,,} in
     elif ! apt_safe full-upgrade; then err "full-upgrade would remove a required package - not run; upgrade packages one at a time by hand"
     elif confirm "Install $nall package update(s) now? It can take an hour on an old image; do it last."; then
       info "running apt-get full-upgrade, keeping your current config files (--force-confold)..."
-      apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold full-upgrade 2>&1 | tee -a "$CP_LOG" | grep -E '^(Setting up|E:|W:)'
-      if (( PIPESTATUS[0] == 0 )); then changed "installed $nall package update(s)"; else err "apt-get full-upgrade failed (see log)"; fi
+      apt_upf() { apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold full-upgrade 2>&1 | tee -a "$CP_LOG" | grep -E '^(Setting up|E:|W:)'; return "${PIPESTATUS[0]}"; }
+      apt_upf || { apt-get update >>"$CP_LOG" 2>&1; apt_upf; }
+      if (( $? == 0 )); then changed "installed $nall package update(s)"; else err "apt-get full-upgrade failed (see log)"; fi
     fi ;;
   none)
     (( nall )) && report "$nall package update(s) pending (UPGRADE_MODE=none)" || ok "no pending package updates" ;;
@@ -106,8 +107,10 @@ case ${mode,,} in
     elif ! apt_safe install --only-upgrade "${cand[@]}"; then err "upgrading ${cand[*]} would remove a required package - not run"
     else
       info "upgrading ${#cand[@]} package(s) and their dependencies: ${cand[*]}"
-      apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold install --only-upgrade "${cand[@]}" 2>&1 | tee -a "$CP_LOG" | grep -E '^(Setting up|E:|W:)'
-      if (( PIPESTATUS[0] == 0 )); then changed "upgraded ${cand[*]}"; else err "apt-get install --only-upgrade failed (see log)"; fi
+      apt_up() { apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "$@" 2>&1 | tee -a "$CP_LOG" | grep -E '^(Setting up|E:|W:)'; return "${PIPESTATUS[0]}"; }
+      # A mirror that moved on since the last apt-get update answers 404: refresh the index and try once more.
+      apt_up install --only-upgrade "${cand[@]}" || { apt-get update >>"$CP_LOG" 2>&1; apt_up install --only-upgrade "${cand[@]}"; }
+      if (( $? == 0 )); then changed "upgraded ${cand[*]}"; else err "apt-get install --only-upgrade failed (see log)"; fi
       left=$(apt-get -s full-upgrade 2>/dev/null | grep -c '^Inst ')
       (( left )) && report "$left other package update(s) left for later (UPGRADE_MODE=full, or apt-get full-upgrade after the round's fixes)"
     fi ;;

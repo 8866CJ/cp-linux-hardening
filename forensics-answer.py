@@ -333,7 +333,8 @@ def s_log_host(q):
             if hl in me or IGNORE_HOSTS.search(hl) or re.fullmatch(r"[\d.]+", hl) or re.search(r"\.(service|socket|timer|conf|txt|log|sh|py|so|gz|d|jpg|png|fits|tif|pem|crt)$", hl):
                 continue
             score = 1 + sum(1 for w in words if w in line.lower()) \
-                + (2 if re.search(r"\b(to|@|host[=:]?|dest(ination)?[=:]?|server[=:]?)\s*" + re.escape(h), line, re.I) else 0)
+                + (2 if re.search(r"(\b(to|via|through|thru|into|host[=:]?|dest(ination)?[=:]?|server[=:]?|relayhost[= ]*)|@)\s*\[?" + re.escape(h), line, re.I) else 0) \
+                + (2 if re.search(re.escape(h) + r"\]?:\d{2,5}\b", line) else 0)
             cands[hl] = max(cands.get(hl, 0), score)
     if not cands:
         return [], "no host name next to a copy/relay/send verb in the system logs"
