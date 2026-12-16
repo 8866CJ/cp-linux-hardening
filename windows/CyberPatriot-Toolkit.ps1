@@ -421,6 +421,17 @@ function Set-SecurityOptions {
         @($lsa, 'SCENoApplyLegacyAuditPolicy', 1, 'Audit subcategory settings override categories'),
         @($lsa, 'RunAsPPL', 1, 'LSA protection'),
         @('HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\WDigest', 'UseLogonCredential', 0, 'WDigest plaintext creds off'),
+        @('HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager', 'SafeDllSearchMode', 1, 'Safe DLL search mode on'),
+        @('HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Windows', 'RequireSignedAppInit_DLLs', 1, 'Only signed AppInit DLLs may load'),
+        @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\PowerShell\ScriptBlockLogging', 'EnableScriptBlockLogging', 1, 'PowerShell script block logging on'),
+        # WinRM (policy): no Basic auth, no unencrypted traffic, no stored RunAs credentials. Kerberos/Negotiate keep working,
+        # so this is safe when the README needs WinRM.
+        @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\WinRM\Service', 'AllowBasic', 0, 'WinRM service: Basic authentication off'),
+        @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\WinRM\Service', 'AllowUnencryptedTraffic', 0, 'WinRM service: unencrypted traffic off'),
+        @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\WinRM\Service', 'DisableRunAs', 1, 'WinRM service: plug-ins may not store RunAs credentials'),
+        @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\WinRM\Client', 'AllowBasic', 0, 'WinRM client: Basic authentication off'),
+        @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\WinRM\Client', 'AllowUnencryptedTraffic', 0, 'WinRM client: unencrypted traffic off'),
+        @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\WinRM\Client', 'AllowDigest', 0, 'WinRM client: Digest authentication off'),
         @($srv, 'RestrictNullSessAccess', 1, 'Restrict anonymous access to pipes/shares'),
         @($srv, 'RequireSecuritySignature', 1, 'SMB server: always sign'),
         @($srv, 'EnableSecuritySignature', 1, 'SMB server: sign if client agrees'),
@@ -569,6 +580,9 @@ function Set-Protection {
     Remove-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows Defender' -Name DisableAntiSpyware, DisableAntiVirus -ErrorAction SilentlyContinue
     Remove-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows Defender\Real-Time Protection' -Name DisableRealtimeMonitoring, DisableBehaviorMonitoring, DisableOnAccessProtection, DisableIOAVProtection -ErrorAction SilentlyContinue
     Remove-DefenderPolicyExclusions
+    $dp = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows Defender'
+    if ($null -ne (Get-ItemProperty $dp -ErrorAction SilentlyContinue).PUAProtection -and "$((Get-ItemProperty $dp).PUAProtection)" -ne '1') {
+        Set-Reg $dp PUAProtection 1 'Defender policy: block potentially unwanted apps' }
     if (Get-Command Set-MpPreference -ErrorAction SilentlyContinue) {
         Set-MpPreference -DisableRealtimeMonitoring $false -DisableBehaviorMonitoring $false -DisableIOAVProtection $false `
             -DisableScriptScanning $false -PUAProtection Enabled -MAPSReporting Advanced -ErrorAction SilentlyContinue
@@ -702,6 +716,8 @@ function Set-RemoteAccess($Rdp) {
     Set-Reg $tsp fAllowToGetHelp 0 'Policy: Remote Assistance off'
     Set-Reg $tsp fDisableCdm 1 'RDP policy: no drive redirection'
     Set-Reg $tsp MaxIdleTime 1800000 'RDP policy: idle sessions end after 30 minutes'
+    # Shadow 2/4 = an admin can watch or control any session without the user agreeing; 1 = full control only with consent.
+    if ("$((Get-ItemProperty $tsp -ErrorAction SilentlyContinue).Shadow)" -in '2', '4') { Set-Reg $tsp Shadow 1 'RDP policy: shadowing a session needs the user''s consent' }
     $rdp = "$ts\WinStations\RDP-Tcp"
     Set-Reg $rdp UserAuthentication 1 'RDP network level authentication enabled'
     Set-Reg $rdp SecurityLayer 2 'RDP security layer: TLS'

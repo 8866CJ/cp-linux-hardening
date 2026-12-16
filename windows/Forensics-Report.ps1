@@ -162,6 +162,26 @@ foreach ($q in $questions) {
         W "    SID $($m.Value) = $(try { ([Security.Principal.SecurityIdentifier]$m.Value).Translate([Security.Principal.NTAccount]).Value } catch { 'unknown / deleted account' })"
     }
 
+    # Event log questions: the event ID(s) and/or the source the question names. Logs named in the question are searched,
+    # else Application and System. Without an ID or a source that exists in the log, nothing is listed (too noisy).
+    if ($body -match '(?i)\bevents?\b|event log|event viewer') {
+        $ids = @([regex]::Matches($body, '(?i)\b(?:event\s*(?:id)?|id)\s*[:#]?\s*(\d{1,5})\b') | ForEach-Object { [int]$_.Groups[1].Value } | Sort-Object -Unique)
+        $quoted = @([regex]::Matches($body, '"([^"]{2,80})"') | ForEach-Object { $_.Groups[1].Value.Trim() })
+        $logs = @('Application', 'System', 'Security', 'Windows PowerShell', 'Setup') | Where-Object { $body -match "(?i)\b$([regex]::Escape($_))\b" }
+        if (-not $logs) { $logs = @('Application', 'System') }
+        foreach ($log in $logs) {
+            $flt = @{ LogName = $log }; if ($ids) { $flt.Id = $ids }
+            $ev = @(Get-WinEvent -FilterHashtable $flt -MaxEvents 3000 -ErrorAction SilentlyContinue)
+            $bySrc = @($ev | Where-Object { $evProv = $_.ProviderName; $quoted | Where-Object { $_ -eq $evProv } })
+            if ($bySrc) { $ev = $bySrc } elseif (-not $ids) { continue }
+            foreach ($e in $ev | Select-Object -First 8) {
+                $msg = "$($e.Message)"; if (-not $msg) { $msg = ($e.Properties | ForEach-Object { "$($_.Value)" }) -join ' | ' }
+                W "    EVENT $log $($e.TimeCreated.ToString('yyyy-MM-dd HH:mm:ss')) id $($e.Id) source '$($e.ProviderName)': $(($msg -replace '\s+', ' ').Trim())"
+            }
+            if (-not $ev) { W "    (no matching events in $log)" }
+        }
+    }
+
     # Accounts the question mentions
     foreach ($u in $users | Where-Object { $body -match "\b$([regex]::Escape($_))\b" }) {
         W "    ACCOUNT $u :"

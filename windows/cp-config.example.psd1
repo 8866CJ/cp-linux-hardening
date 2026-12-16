@@ -78,6 +78,13 @@
     #   ExploitProtection  system-wide DEP / ASLR / Control Flow Guard switched off, or boot DEP not on for all programs
     #   PolicyFile       local Group Policy file (Registry.pol) that turns Defender or Windows Update off
     #   LsaPackages      LSA Notification / Security / Authentication packages that are not Microsoft files (password stealers)
+    #   NetshHelpers     netsh helper DLLs that are not signed Microsoft files in System32 (DLL quarantined)
+    #   AppCertDlls      AppCertDlls entries (loaded into every process that starts another; DLLs quarantined)
+    #   UnquotedPaths    quote service program paths that contain spaces
+    #   ServicePerms     take change-config / permission / owner rights on services away from Everyone, Users, Authenticated Users
+    #   ForcedExtensions remove Chrome / Edge / Brave policies that force-install extensions
+    #   OfficeMacros     Office: macros disabled with notification, macros in internet files blocked (policy and per-user)
+    #   DcDirectory also removes service principal names from user accounts (Kerberoasting) and user entries on AdminSDHolder
     #   ChromeSettings   Chrome profiles with ad topics / ad measurement / unsafe privacy settings (written to the profile and as policy)
     #   PowerSettings    no password on wake, Automatic Maintenance disabled
     #   DcDirectory      domain controller: anyone may join computers, anonymous LDAP, delegation, accounts without Kerberos pre-auth
