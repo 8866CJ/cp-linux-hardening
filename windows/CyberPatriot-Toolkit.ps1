@@ -1840,7 +1840,9 @@ $GamePattern = 'minesweeper|solitaire|freecell|pinball|space ?cadet|mahjong|\bch
     '\bpong\b|asteroids|space invaders|\b2048\b|\bfruit ninja|\bcivilization\b|clash of clans|\bhearts\b|\bflappy|' +
     # Casual/portable games dropped in Downloads or Desktop folders.
     'bubble ?(pop|shooter|blast|witch|bobble)|\bjigsaw\b|\barcade\b|\bpoker\b|blackjack|\bcasino\b|\bslot ?machine|\bpinochle\b|' +
-    '\bmatch ?3\b|zombie|\bsnake ?game|word ?search|crossword|\bpuzzle ?(quest|game|league)|racing ?(legends|game|rivals)|\bkart\b'
+    '\bmatch ?3\b|zombie|\bsnake ?game|word ?search|crossword|\bpuzzle ?(quest|game|league)|racing ?(legends|game|rivals)|\bkart\b|' +
+    # Game-genre words that business software is never named with (Block Puzzle, Pixel Racer, Tank Duel on practice images).
+    '\bpuzzle\b|block ?(blast|breaker)|brick ?breaker|\bbreakout\b|\bracer\b|\bduel\b|\btycoon\b|\bshooter\b|platformer|\bdungeon'
 $RemoteToolPattern = 'teamviewer|anydesk|tightvnc|realvnc|ultravnc|\bvnc|ammyy|radmin|remote utilities|rustdesk|splashtop|logmein|screenconnect|' +
     '\bhfs\b|http file server|netcat|ncat|\bnc(64)?\.exe'
 $DefaultProgramDirs = '^(Common Files|Internet Explorer|Microsoft.*|ModifiableWindowsApps|MSBuild|Reference Assemblies|Windows.*|Uninstall Information|' +
