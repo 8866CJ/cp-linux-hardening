@@ -201,3 +201,7 @@ cosmetic.
 Recorded in `tests/FINDINGS-windows.md` with the failing test, the evidence and the
 reason it is skipped. The tests are not changed to match the code, and the
 code is not changed in this branch.
+
+## 7. How to run this plan
+
+`tests/README-windows.md` has the commands: `./tests/Run-Pester.ps1` (mocked host, safe on any PC, about 10 s, Windows PowerShell 5.1 or 7); `tests/real/` only on a CI runner; mutation with `tests/mutation/Invoke-Mutation.ps1`. Requirement ids (W-S1, W-H3, ...) appear in test names and comments; `Assert-Known 'F-...'` marks a bug the tests found (see `FINDINGS-windows.md`). Scores and how to read them: `MUTATION-windows.md`.
