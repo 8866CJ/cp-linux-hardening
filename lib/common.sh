@@ -299,6 +299,10 @@ pkgs_matching() {
   dpkg-query -W -f='${Package}\t${Status}\n' "$@" 2>/dev/null | awk -F'\t' '$2 ~ /ok installed/ {print $1}' | sort -u
 }
 
+# Every apt-get the scripts run waits up to 5 minutes for the dpkg lock: packagekitd / unattended-upgrades take it
+# for a moment between two purges, and apt-get failed at once ("Could not get lock ... held by packagekitd").
+apt-get() { DEBIAN_FRONTEND=${DEBIAN_FRONTEND:-noninteractive} command apt-get -o DPkg::Lock::Timeout=300 "$@"; }
+
 # apt_would_remove <apt-get args...> : packages a command would remove (simulation only)
 apt_would_remove() { apt-get -s "$@" 2>/dev/null | awk '/^(Remv|Purg) /{print $2}' | sort -u; }
 

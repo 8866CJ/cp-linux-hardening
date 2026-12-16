@@ -269,7 +269,7 @@ else
     for pk in $(printf '%s\n' "${TROJ[@]}" | sort -u); do
       forensics_gate "reinstall $pk" || continue
       for b in "${!TROJ[@]}"; do [[ ${TROJ[$b]} == "$pk" ]] && backup_file "$b"; done
-      fix "reinstall $pk (restores the real program; the replaced one is in the backup folder)" env DEBIAN_FRONTEND=noninteractive apt-get install --reinstall -y -o Dpkg::Options::=--force-confold "$pk"
+      fix "reinstall $pk (restores the real program; the replaced one is in the backup folder)" apt-get install --reinstall -y -o Dpkg::Options::=--force-confold "$pk"
     done
   fi
 fi
