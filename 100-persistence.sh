@@ -68,7 +68,7 @@ while read -r line; do
     *)
        script=$(awk '{for(i=2;i<=NF;i++) if($i ~ /^\//){print $i; exit}}' <<<"$cmd")
        if [[ -n $script ]]; then
-         mapfile -t refs < <(grep -rIl -- "$script" /etc/cron* /var/spool/cron /etc/systemd /etc/rc.local /etc/init.d /etc/profile.d /home/*/.config/autostart 2>/dev/null)
+         mapfile -t refs < <(grep -D skip -rIl -- "$script" /etc/cron* /var/spool/cron /etc/systemd /etc/rc.local /etc/init.d /etc/profile.d /home/*/.config/autostart 2>/dev/null)
          cronrefs=(); otherrefs=()
          for r in "${refs[@]}"; do case $r in /etc/crontab|/etc/cron.d/*|/var/spool/cron/*) cronrefs+=("$r") ;; *) otherrefs+=("$r") ;; esac; done
          info "$script is launched from: ${refs[*]:-(nothing found)}"

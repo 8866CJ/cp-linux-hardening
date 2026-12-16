@@ -297,7 +297,7 @@ for f in /etc/postfix/main.cf /etc/apache2/apache2.conf /etc/samba/smb.conf /etc
 find / -xdev -type f -perm -4000 2>/dev/null | while read -r f; do is_pkg_file "$f" || flag 1 "SUID file from no package: $f"; done
 for h in /home/*; do [[ -d $h ]] && { m=$(stat -c %a "$h"); (( 8#$m & 8#007 )) && flag 2 "home directory $h is mode $m"; }; done
 find / -xdev \( -nouser -o -nogroup \) -not -path '/proc/*' 2>/dev/null | head -20 | while read -r f; do flag 3 "file with no owner: $f"; done
-grep -rlIiE '(password|passwd|pwd)[[:space:]]*[:=][[:space:]]*[^[:space:]]{4,}' /home /root /srv /var/www /opt 2>/dev/null \
+grep -D skip -rlIiE '(password|passwd|pwd)[[:space:]]*[:=][[:space:]]*[^[:space:]]{4,}' /home /root /srv /var/www /opt 2>/dev/null \
   --exclude-dir=.cache --exclude-dir=.mozilla --exclude-dir=.config --exclude='*.js' --exclude='*.css' --exclude='*.php' | head -20 | while read -r f; do
   is_protected_path "$f" || flag 2 "file with what looks like a password: $f"
 done

@@ -56,7 +56,7 @@ case $cmd in
            grep -Ev '/(\.cache|\.mozilla|\.config/(dconf|pulse)|var/(log|lib|cache)|\.local/share/(gvfs|recently))' | sort | tail -300 ;;
   between) need "${2:-}"; ffind "${3:-/}" -type f -newermt "$1" ! -newermt "$2" -printf '%TY-%Tm-%Td %TH:%TM  %u  %p\n' |
            grep -Ev '/(\.cache|var/(log|lib|cache))' | sort | tail -300 ;;
-  grep)  need "${1:-}"; grep -rIl --exclude-dir={proc,sys,dev,run,snap,.cache} -- "$1" "${2:-/home}" 2>/dev/null | head -200 ;;
+  grep)  need "${1:-}"; grep -D skip -rIl --exclude-dir={proc,sys,dev,run,snap,.cache} -- "$1" "${2:-/home}" 2>/dev/null | head -200 ;;
   type)  need "${1:-}"; file "$1"; stat "$1"; echo "--- first bytes ---"; head -c 256 "$1" | xxd | head -16 ;;
   trash)
     for t in /home/*/.local/share/Trash /root/.local/share/Trash; do
