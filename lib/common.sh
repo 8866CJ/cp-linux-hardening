@@ -299,6 +299,12 @@ apt_would_remove() { apt-get -s "$@" 2>/dev/null | awk '/^(Remv|Purg) /{print $2
 # Returns 1 and reports if the simulated command would remove a protected package.
 apt_safe() {
   local p bad=0
+  # A simulation apt itself cannot solve ("generated breaks", held or broken packages) would fail for real too:
+  # reported, not run (it was counted as a run error on a Mint image).
+  if ! apt-get -s "$@" >/dev/null 2>&1; then
+    report "apt cannot solve 'apt-get $*' right now (broken or held packages?) - try again after the updates, or by hand"
+    return 1
+  fi
   while read -r p; do
     [[ -z $p ]] && continue
     if is_protected_pkg "$p"; then err "refusing: 'apt-get $*' would also remove protected package $p"; bad=1; fi

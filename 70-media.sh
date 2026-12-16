@@ -58,7 +58,13 @@ while IFS= read -r -d '' f; do
   is_protected_path "$f" && continue
   kept_path "$(dirname "$f")" && continue
   file -b --mime-type "$f" 2>/dev/null | grep -q '^text/' || continue
-  hits=$(grep -ciE '(pass(word|wd)?|pwd|pin|login)[[:space:]]*[:=]|^[[:space:]]*[A-Za-z0-9._@-]+[[:space:]]*[:|,][[:space:]]*[^[:space:]]{6,}[[:space:]]*$' "$f" 2>/dev/null)
+  hits=$(grep -ciE '(pass(word|wd)?|pwd|pin|login)[[:space:]]*[:=]|^[[:space:]]*[A-Za-z0-9._@-]+[[:space:]]*[:|,][[:space:]]*[^[:space:]]{6,}[[:space:]]*$|[:=][[:space:]]*[^[:space:]/]+[[:space:]]*/[[:space:]]*[^[:space:]]{4,}' "$f" 2>/dev/null)
+  # The file name already says passwords/logins/credentials: two "label : value" lines are enough (a planted list
+  # was written as "shop admin page    : user / password", which the line patterns above miss).
+  case ${f,,} in *pass*|*login*|*cred*|*secret*)
+    kv=$(grep -cE '^[^#]{2,40}[[:space:]]*[:=][[:space:]]*[^[:space:]]{3,}' "$f" 2>/dev/null)
+    (( kv > hits )) && hits=$kv ;;
+  esac
   (( hits >= 2 )) || continue
   ncred=$((ncred+1))
   sed -n '1,4p' "$f" | sed -E 's/([:=|,][[:space:]]*)[^[:space:]]+/\1*****/' | sed "s|^|      $f: |" | tee -a "$CP_LOG"
