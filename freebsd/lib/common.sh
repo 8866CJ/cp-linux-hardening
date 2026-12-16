@@ -545,4 +545,10 @@ port_of() { local a=$1; echo "${a##*[:.]}"; }   # "*:22" / "127.0.0.1:631" / "[:
 
 # ---------- doas ----------
 DOAS_CONF=/usr/local/etc/doas.conf
-doas_check() { doas -C "$1"; }
+# doas -C checks the syntax. When doas is not installed (a doas.conf was planted on its own) there is no program
+# that could lock anyone out, so the edit goes ahead unchecked.
+doas_check() {
+  local d; d=$(command -v doas || { [[ -x /usr/local/bin/doas ]] && echo /usr/local/bin/doas; })
+  [[ -z $d ]] && { echo "doas is not installed - doas.conf edited without doas -C"; return 0; }
+  "$d" -C "$1"
+}

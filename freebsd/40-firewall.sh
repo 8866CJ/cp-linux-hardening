@@ -43,6 +43,7 @@ if [[ $FW == pf ]]; then
   write_pf() {
     local t; t=$(mktemp) || return 1
     printf '%s\n' "$NEW" >"$t"
+    kldstat -q -m pf || kldload -n pf    # pfctl -n still opens /dev/pf, which exists only with pf.ko loaded
     if ! pfctl -nf "$t"; then echo "pfctl -nf rejects the new ruleset; $PFC left unchanged"; rm -f "$t"; return 1; fi
     backup_file "$PFC"; cat "$t" >"$PFC"; chmod 600 "$PFC"; rm -f "$t"
   }
@@ -50,7 +51,9 @@ if [[ $FW == pf ]]; then
   if [[ ! -f $PFC ]]; then need=1; why+=("no ruleset")
   else
     grep -Ev '^[[:space:]]*(#|$)' "$PFC" | sed 's/^/      /' | tee -a "$CP_LOG"
-    pfctl -nf "$PFC" >>"$CP_LOG" 2>&1 || { need=1; why+=("pfctl -nf rejects it"); }
+    is_apply && { kldstat -q -m pf || kldload -n pf; } >/dev/null 2>&1   # pfctl -n needs /dev/pf (pf.ko)
+    if kldstat -q -m pf; then pfctl -nf "$PFC" >>"$CP_LOG" 2>&1 || { need=1; why+=("pfctl -nf rejects it"); }
+    else info "pf.ko is not loaded, so the ruleset syntax is not checked in audit mode"; fi
     an=$(pf_inbound "$PFC")
     grep -qx BLOCK <<<"$an" || { need=1; why+=("no default 'block in' rule"); }
     grep -qx ANY <<<"$an" && { need=1; why+=("a pass-in rule without a port"); }
