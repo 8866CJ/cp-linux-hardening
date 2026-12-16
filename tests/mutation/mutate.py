@@ -12,13 +12,18 @@ counts as killed when the command fails. Score = killed / (killed + survived); m
 
   python3 tests/mutation/mutate.py --files freebsd/lib/common.sh,freebsd/lib/pam.sh --tests old --sample 80 --seed 1
   --tests old  : the tests that existed before this suite (freebsd/tests/*)
-  --tests new  : old + tests/bats + tests/py
+  --tests new  : old + the bats files named by --bats (default all of tests/bats)
 """
 import argparse, concurrent.futures as cf, json, os, random, re, shutil, subprocess, sys, tempfile
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 OLD = ["for t in freebsd/tests/test-*.sh; do bash \"$t\" >/dev/null 2>&1 || exit 1; done", "python3 freebsd/tests/test-forensics.py >/dev/null 2>&1 || exit 1"]
-NEW = OLD + ["bats tests/bats >/dev/null 2>&1 || exit 1", "python3 tests/py/test_forensics_answer.py >/dev/null 2>&1 || exit 1"]
+
+
+def new_cmds(bats):
+    """old tests + the bats files that exercise the mutated area. The Linux ones create and delete real users,
+    so they must not run in parallel (--workers 1)."""
+    return OLD + [f"bats {bats} >/tmp/cpmut-bats.$$ 2>&1 || {{ tail -n 40 /tmp/cpmut-bats.$$; exit 1; }}"]
 OPS = [(" == ", " != "), (" != ", " == "), (" -eq ", " -ne "), (" -ne ", " -eq "), (" -gt ", " -le "), (" -ge ", " -lt "),
        (" -lt ", " -ge "), (" -le ", " -gt "), (" -z ", " -n "), (" -n ", " -z "), (" && ", " || "), (" || ", " && ")]
 DELETE = re.compile(r"^\s*(fix |userdel|deluser|gpasswd|usermod|rm |rm$|sed (-E )?-i|chmod|chown|kv_space_set|kv_eq_set|sh_set |sh_unset|backup_file|cron_install|passwd -l|systemctl (stop|disable|mask)|service \S+ (stop|disable)|sysrc|pw |pkg delete|apt-get (purge|remove))")
@@ -83,6 +88,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--files", required=True)
     ap.add_argument("--tests", choices=["old", "new"], default="old")
+    ap.add_argument("--bats", default="tests/bats", help="bats files for --tests new")
     ap.add_argument("--sample", type=int, default=80)
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--workers", type=int, default=4)
@@ -100,7 +106,7 @@ def main():
         return
     random.Random(a.seed).shuffle(allm)
     pick = allm[: a.sample] if a.sample else allm
-    cmds = OLD if a.tests == "old" else NEW
+    cmds = OLD if a.tests == "old" else new_cmds(a.bats)
     tmp = tempfile.mkdtemp(prefix="cpmut-")
     dirs = []
     for w in range(a.workers):
@@ -111,7 +117,7 @@ def main():
     for c in cmds:
         r = subprocess.run(["bash", "-c", c], cwd=dirs[0], capture_output=True, timeout=a.timeout)
         if r.returncode != 0:
-            sys.exit(f"control run failed on the unmutated scripts: {c}\n{r.stdout.decode()[-800:]}{r.stderr.decode()[-800:]}")
+            sys.exit(f"control run failed on the unmutated scripts: {c}\n{r.stdout.decode()[-1500:]}{r.stderr.decode()[-1500:]}")
     results = [None] * len(pick)
 
     def job(i):
