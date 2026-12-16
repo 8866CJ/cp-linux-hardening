@@ -462,7 +462,14 @@ pkg_delete_parse() { # stdin: pkg delete -n output -> package names
 }
 pkg_would_remove() { pkg delete -n "$@" 2>/dev/null | pkg_delete_parse | sort -u; }
 pkg_safe() { # pkg names... : returns 1 and reports if deleting them would take a protected package along
-  local p bad=0
+  local p bad=0 sim
+  # A base-system package (pkgbase) that a vital set package needs (FreeBSD-games <- FreeBSD-set-optional) cannot be
+  # deleted on its own: pkg refuses and the delete only fails. Reported instead, with the by-hand command.
+  sim=$(pkg delete -n "$@" 2>&1)
+  if grep -q 'required by vital package' <<<"$sim"; then
+    report "pkg will not delete $* on its own: $(grep -m1 -o 'required by vital package [^ ]*' <<<"$sim") (part of the base system sets). By hand, if the README wants it gone: pkg delete -f $*"
+    return 1
+  fi
   while read -r p; do
     [[ -z $p ]] && continue
     if is_protected_pkg "$p"; then err "refusing: 'pkg delete $*' would also remove protected package $p"; bad=1; fi
