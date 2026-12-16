@@ -17,7 +17,7 @@ function New-FakeHost {
     }
     $env:USERNAME = $Current   # only inside the test process; restored by Remove-FakeHost
 }
-function Add-FakeService($Name, $Status = 'Running', $Start = 'Automatic') { $script:W.Services[$Name] = [pscustomobject]@{ Name = $Name; Status = $Status; StartType = $Start } }
+function Add-FakeService($Name, $Status = 'Running', $Start = 'Automatic', $Display = $null, $Path = $null) { $script:W.Services[$Name] = [pscustomobject]@{ Name = $Name; Status = $Status; StartType = $Start; Display = $Display; Path = $Path } }
 function Add-FakeProgram($Name, $Version = '1.0') { $script:W.Programs.Add([pscustomobject]@{ DisplayName = $Name; DisplayVersion = $Version; UninstallString = "C:\Program Files\$Name\uninstall.exe"; QuietUninstallString = $null; Publisher = 'x' }) }
 function Get-FakeState {
     $script:W.Users.Values | ForEach-Object { "user $($_.Name) enabled=$($_.Enabled) expires=$($_.PasswordExpires)" }
@@ -69,7 +69,9 @@ function sc.exe {
 }
 function Get-Installed { @($script:W.Programs) }
 function Uninstall-App($p) { $script:W.Uninstalled.Add($p.DisplayName); [void]$script:W.Programs.Remove($p); $script:W.Calls.Add("Uninstall-App $($p.DisplayName)") }
-function Get-CimInstance { [CmdletBinding()] param($ClassName) @() }
+function Get-CimInstance { [CmdletBinding()] param($ClassName)
+    if ($ClassName -eq 'Win32_Service') { return @($script:W.Services.Values | ForEach-Object { [pscustomobject]@{ Name = $_.Name; DisplayName = $(if ($_.Display) { $_.Display } else { $_.Name }); PathName = $(if ($_.Path) { $_.Path } else { 'C:\Windows\system32\svchost.exe' }); State = $_.Status; StartMode = $_.StartType } }) }
+    @() }
 function Start-Sleep { [CmdletBinding()] param($Seconds, $Milliseconds) }
 function Disable-FtpAnonymous { $false }
 function Remove-SuspectServices { }

@@ -87,8 +87,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: Install-Module Pester -RequiredVersion 5.7.1 -Force -Scope CurrentUser -SkipPublisherCheck
-        shell: pwsh
-      - name: Mutate the toolkit (same sample, same seed for both)
+        shell: powershell
+      - name: Mutate the toolkit (the tests run in Windows PowerShell 5.1, the toolkit's own shell) (same sample, same seed for both)
         shell: pwsh
         run: |
           New-Item -ItemType File C:\cp-test-sandbox -Force | Out-Null

@@ -22,6 +22,7 @@ param(
     [int]$Sample = 60, [int]$Seed = 1, [int]$Workers = 4, [int]$TimeoutSec = 240,
     [string]$Toolkit = (Join-Path $PSScriptRoot '..\..\windows\CyberPatriot-Toolkit.ps1'),
     [string]$Out = '',
+    [string]$Shell = $(if ($IsWindows -and (Get-Command powershell.exe -ErrorAction SilentlyContinue)) { 'powershell.exe' } else { 'pwsh' }),   # the toolkit targets Windows PowerShell 5.1, so the tests run in it
     [switch]$List
 )
 $Toolkit = (Resolve-Path $Toolkit).Path
@@ -71,7 +72,7 @@ if ($Tests -in 'new', 'both') { $ctl += , @('-NoProfile', '-File', (Join-Path $r
 if ($Tests -in 'old', 'both') { $ctl += , @('-NoProfile', '-File', (Join-Path $root 'windows\tests\Test-AuditPreview.ps1'), '-Toolkit', $Toolkit) }
 foreach ($c in $ctl) {
     $so = [IO.Path]::GetTempFileName(); $se = [IO.Path]::GetTempFileName()
-    $p = Start-Process pwsh -ArgumentList @($c | ForEach-Object { '"' + $_ + '"' }) -PassThru -WindowStyle Hidden -RedirectStandardOutput $so -RedirectStandardError $se
+    $p = Start-Process $Shell -ArgumentList @($c | ForEach-Object { '"' + $_ + '"' }) -PassThru -WindowStyle Hidden -RedirectStandardOutput $so -RedirectStandardError $se
     if (-not $p.WaitForExit(600000) -or $p.ExitCode -ne 0) { throw "control run failed on the unmutated toolkit: $($c -join ' ')`n$((Get-Content $so -Tail 25) -join "`n")`n$((Get-Content $se -Tail 25) -join "`n")" }
 }
 $rng = [Random]::new($Seed)
@@ -80,7 +81,7 @@ $pick = @($mutants | Sort-Object { $rng.Next() } | Select-Object -First $Sample)
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ("cpmut-" + [guid]::NewGuid().ToString('N').Substring(0, 8)); New-Item -ItemType Directory $tmp | Out-Null
 $i = 0; foreach ($m in $pick) { $m | Add-Member -NotePropertyName Id -NotePropertyValue (++$i) -Force }
 $results = $pick | ForEach-Object -ThrottleLimit $Workers -Parallel {
-    $m = $_; $src = $using:src; $tmp = $using:tmp; $Tests = $using:Tests; $root = $using:root; $TimeoutSec = $using:TimeoutSec
+    $m = $_; $Shell = $using:Shell; $src = $using:src; $tmp = $using:tmp; $Tests = $using:Tests; $root = $using:root; $TimeoutSec = $using:TimeoutSec
     $mut = $src.Substring(0, $m.Start) + $m.To + $src.Substring($m.End)
     $dir = Join-Path $tmp "m$($m.Id)"; New-Item -ItemType Directory $dir | Out-Null
     $file = Join-Path $dir 'CyberPatriot-Toolkit.ps1'; [IO.File]::WriteAllText($file, $mut, (New-Object Text.UTF8Encoding $true))
@@ -91,7 +92,7 @@ $results = $pick | ForEach-Object -ThrottleLimit $Workers -Parallel {
     if ($Tests -in 'old', 'both') { $cmds += , @('-NoProfile', '-File', (Join-Path $root 'windows\tests\Test-AuditPreview.ps1'), '-Toolkit', $file) }
     $m.Result = 'survived'
     foreach ($c in $cmds) {
-        $p = Start-Process pwsh -ArgumentList @($c | ForEach-Object { '"' + $_ + '"' }) -PassThru -WindowStyle Hidden -RedirectStandardOutput (Join-Path $dir 'out.txt') -RedirectStandardError (Join-Path $dir 'err.txt')
+        $p = Start-Process $Shell -ArgumentList @($c | ForEach-Object { '"' + $_ + '"' }) -PassThru -WindowStyle Hidden -RedirectStandardOutput (Join-Path $dir 'out.txt') -RedirectStandardError (Join-Path $dir 'err.txt')
         if (-not $p.WaitForExit($TimeoutSec * 1000)) { $p.Kill($true); $m.Result = 'timeout'; break }
         if ($p.ExitCode -ne 0) { $m.Result = 'killed'; break }
     }
