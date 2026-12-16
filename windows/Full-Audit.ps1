@@ -337,7 +337,7 @@ W '  --- IFEO / SilentProcessExit / accessibility binaries'
 Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows NT\CurrentVersion\Image File Execution Options' | ForEach-Object { $dbg = Reg $_.PSPath Debugger; $gf = Reg $_.PSPath GlobalFlag; if ($dbg) { F "IFEO debugger $($_.PSChildName) -> $dbg" }; if ($gf -and ([int]$gf -band 0x200)) { F "IFEO GlobalFlag silent exit monitoring on $($_.PSChildName)" } }
 Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SilentProcessExit' | ForEach-Object { F "SilentProcessExit $($_.PSChildName) -> $(Reg $_.PSPath MonitorProcess)" }
 foreach ($b in 'sethc.exe', 'utilman.exe', 'osk.exe', 'Magnify.exe', 'Narrator.exe', 'DisplaySwitch.exe', 'AtBroker.exe', 'EaseOfAccessDialog.exe') {
-    $p = "$env:windir\System32\$b"; if (Test-Path $p) { $vi = (Get-Item $p).VersionInfo; $s = Get-AuthenticodeSignature $p; if ($s.Status -ne 'Valid' -or $vi.OriginalFilename -notmatch [regex]::Escape(($b -replace '\.exe$', ''))) { F "Accessibility binary $b replaced (orig '$($vi.OriginalFilename)', sig $($s.Status))" } }
+    $p = "$env:windir\System32\$b"; if (Test-Path $p) { $vi = (Get-Item $p).VersionInfo; $s = Get-AuthenticodeSignature $p; if ($s.Status -ne 'Valid' -or $vi.OriginalFilename -notmatch "^($([regex]::Escape(($b -replace '\.exe$', '')))|$(@{ 'Magnify.exe' = 'ScreenMagnifier'; 'Narrator.exe' = 'SR' }[$b]))\.exe") { F "Accessibility binary $b replaced (orig '$($vi.OriginalFilename)', sig $($s.Status))" } }
 }
 W '  --- Providers and helpers'
 Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Services\W32Time\TimeProviders' | ForEach-Object { $d = Reg $_.PSPath DllName; W "  TimeProvider $($_.PSChildName) -> $d"; if ($d -and $d -notmatch '^(%systemroot%|C:\\Windows)\\system32\\(w32time|vmictimeprovider)\.dll$') { F "Time provider $($_.PSChildName) -> $d" } }
@@ -435,6 +435,84 @@ W "  Shadow copies: $((vssadmin list shadows 2>$null | Select-String 'Shadow Cop
 W "  Secure boot: $(try { Confirm-SecureBootUEFI } catch { 'n/a' })"
 
 # ------------------------------------------------------------------------------------------------
+Sec 'MORE PERSISTENCE AND POLICY (hidden tasks, drivers, AppCert, Registry.pol, Chrome profiles, Office, service permissions)'
+W '  --- Scheduled tasks hidden from schtasks (no security descriptor in the TaskCache tree)'
+Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tree' -Recurse | ForEach-Object {
+    $pr = Get-ItemProperty -LiteralPath $_.PSPath
+    if ($pr -and $null -ne $pr.Id -and $null -eq $pr.SD) { F "Hidden scheduled task (SD removed): $($_.Name -replace '^.*\\TaskCache\\Tree', '')" }
+}
+W '  --- Kernel drivers running from outside System32\drivers or not validly signed'
+foreach ($d in Get-CimInstance Win32_SystemDriver | Where-Object State -eq 'Running') {
+    $pth = [Environment]::ExpandEnvironmentVariables(("$($d.PathName)" -replace '^\\\?\?\\', '' -replace '^\\SystemRoot', $env:windir))
+    if ($pth -and $pth -notmatch '\\Windows\\(System32|SysWOW64)\\(drivers|DriverStore)\\') { W "  driver $($d.Name) -> $pth [$(Sig $pth)]"; F "Driver outside System32\drivers: $($d.Name) $pth" }
+    elseif ($pth -and (Test-Path -LiteralPath $pth) -and (Get-AuthenticodeSignature -LiteralPath $pth).Status -ne 'Valid') { F "Driver not validly signed: $($d.Name) $pth" }
+}
+W '  --- AppCert DLLs / Winlogon notify'
+$ac = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\AppCertDlls'
+if ($ac) { $ac.PSObject.Properties | Where-Object { $_.Name -notmatch '^PS' } | ForEach-Object { F "AppCertDlls $($_.Name) -> $($_.Value)" } }
+Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\Notify' | ForEach-Object { F "Winlogon Notify package $($_.PSChildName) -> $(Reg $_.PSPath DllName)" }
+W '  --- Local Group Policy files (Registry.pol: values that turn security off)'
+foreach ($pol in "$env:windir\System32\GroupPolicy\Machine\Registry.pol", "$env:windir\System32\GroupPolicy\User\Registry.pol") {
+    if (-not (Test-Path -LiteralPath $pol)) { continue }
+    $txt = [Text.Encoding]::Unicode.GetString([IO.File]::ReadAllBytes($pol))
+    $ents = [regex]::Matches($txt, '\[([^;\]]+);([^;\]]*);') | ForEach-Object { "$($_.Groups[1].Value)\$($_.Groups[2].Value)".Trim([char]0) }
+    W "  $pol : $(@($ents).Count) entries"
+    foreach ($e in $ents) {
+        W "    $e"
+        if ($e -match '(?i)Windows Defender|WindowsUpdate|DisableAntiSpyware|DisableRealtime|NoAutoUpdate|DisableBehavior|SpynetReporting|TamperProtection|Exclusions') { F "Registry.pol policy: $e ($pol)" }
+    }
+}
+W '  --- Chrome profiles (Preferences values that score; managed policies did not on real images)'
+Get-ChildItem 'C:\Users\*\AppData\Local\Google\Chrome\User Data\*\Preferences' -Force | ForEach-Object {
+    $f = $_.FullName; $j = $null; try { $j = Get-Content -LiteralPath $f -Raw | ConvertFrom-Json } catch { }
+    if (-not $j) { return }
+    $sb = $j.safebrowsing; $ps = $j.privacy_sandbox
+    W "  $f : safebrowsing.enabled=$($sb.enabled) enhanced=$($sb.enhanced) privacy_sandbox m1 topics=$($ps.m1.topics_enabled) fledge=$($ps.m1.fledge_enabled) ad_measurement=$($ps.m1.ad_measurement_enabled)"
+    if ($sb -and $sb.enabled -eq $false) { F "Chrome Safe Browsing off in $f" }
+    foreach ($n in 'topics_enabled', 'fledge_enabled', 'ad_measurement_enabled') { if ($ps.m1.$n -eq $true) { F "Chrome privacy sandbox $n on in $f" } }
+    if ($j.profile.default_content_setting_values.ads -eq 1) { F "Chrome intrusive ads allowed in $f" }
+    if ($j.profile.default_content_setting_values.popups -eq 1) { F "Chrome pop-ups allowed in $f" }
+    if ($j.extensions.settings) { $j.extensions.settings.PSObject.Properties | Where-Object { $_.Value.location -in 1, 4 -and $_.Value.state -ne 0 } | ForEach-Object { W "    extension $($_.Name) $($_.Value.manifest.name) location=$($_.Value.location)" } }
+}
+W '  --- Office macro and Protected View settings (all users)'
+Get-ChildItem 'Registry::HKEY_USERS\*\Software\Microsoft\Office\*\*\Security' -ErrorAction SilentlyContinue | ForEach-Object {
+    $v = Reg $_.PSPath VBAWarnings; if ($v -eq 1) { F "Office macros enabled without warning: $($_.Name)" }
+    if ((Reg "$($_.PSPath)\ProtectedView" DisableInternetFilesInPV) -eq 1) { F "Office Protected View off for internet files: $($_.Name)" }
+}
+# Service rights: DC = change config, WD/WO = rewrite its permissions or owner, GA/GW = all/write. WP is only "stop".
+W '  --- Services whose permissions let non-admins change them (sc sdshow)'
+foreach ($s in Get-CimInstance Win32_Service) {
+    $sd = (sc.exe sdshow $s.Name 2>$null) -join ''
+    foreach ($ace in [regex]::Matches($sd, '\(A;[^;]*;([A-Z]+);;;(WD|AU|BU|IU|AN|S-1-1-0|S-1-5-11|S-1-5-32-545)\)')) {
+        $rights = $ace.Groups[1].Value; $pairs = for ($i = 0; $i -lt $rights.Length; $i += 2) { $rights.Substring($i, [Math]::Min(2, $rights.Length - $i)) }
+        if (@($pairs | Where-Object { $_ -in 'DC', 'WD', 'WO', 'GA', 'GW' }).Count) { F "Service $($s.Name) can be reconfigured by $($ace.Groups[2].Value) ($rights): $($s.PathName)" }
+    }
+}
+W '  --- Same password on several local accounts (LAPS-style reuse; compares password-last-set only, read-only)'
+$lu = Get-LocalUser | Where-Object { $_.Enabled -and $_.PasswordLastSet }
+$lu | Group-Object { $_.PasswordLastSet.ToString('yyyy-MM-dd HH:mm:ss') } | Where-Object Count -gt 1 | ForEach-Object { W "  set together $($_.Name): $(($_.Group | ForEach-Object Name) -join ', ')" }
+W '  --- Event logs: cleared logs, disabled logs, audit-policy changes'
+foreach ($q in @(@{ LogName = 'Security'; Id = 1102 }, @{ LogName = 'System'; Id = 104 }, @{ LogName = 'Security'; Id = 4719 })) {
+    Get-WinEvent -FilterHashtable $q -MaxEvents 5 | ForEach-Object { W "  $($q.LogName) $($_.Id) $($_.TimeCreated) $(($_.Message -split "`n")[0])"; F "Event $($_.Id) in $($q.LogName) at $($_.TimeCreated): $(($_.Message -split "`n")[0])" }
+}
+Get-WinEvent -ListLog * | Where-Object { -not $_.IsEnabled -and $_.LogName -match 'PowerShell|Sysmon|TaskScheduler/Operational|Windows Defender|Security-Auditing|TerminalServices' } | ForEach-Object { F "Event log disabled: $($_.LogName)" }
+
+# ------------------------------------------------------------------------------------------------
+Sec 'NEVER TOUCH (scoring client, README requirements) - leave these exactly as they are'
+foreach ($p in 'C:\CyberPatriot', "$env:ProgramFiles\CyberPatriot", "${env:ProgramFiles(x86)}\CyberPatriot") { if (Test-Path -LiteralPath $p) { W "  folder $p" } }
+Get-CimInstance Win32_Service | Where-Object { "$($_.Name) $($_.DisplayName) $($_.PathName)" -match 'CCSClient|CyberPatriot' } | ForEach-Object { W "  service $($_.Name) [$($_.State)] $($_.PathName)" }
+Get-Process | Where-Object { "$($_.Path)" -match 'CCSClient|CyberPatriot' } | ForEach-Object { W "  process $($_.Name) $($_.Path)" }
+Get-ScheduledTask | Where-Object { "$($_.TaskName) $($_.Actions.Execute)" -match 'CCSClient|CyberPatriot' } | ForEach-Object { W "  task $($_.TaskPath)$($_.TaskName)" }
+$mp = Get-MpPreference; foreach ($x in @($mp.ExclusionPath) + @($mp.ExclusionProcess)) { if ("$x" -match 'CyberPatriot|CCSClient') { W "  Defender exclusion $x (the scoring client's own - keep)" } }
+Get-ChildItem ([Environment]::GetFolderPath('CommonDesktopDirectory')), ([Environment]::GetFolderPath('Desktop')) -Filter '*README*' -Force | ForEach-Object { W "  README $($_.FullName) - everything it requires stays" }
+
+# ------------------------------------------------------------------------------------------------
 Sec "FLAGS ($($flags.Count)) - paste this list back. Took $([int]((Get-Date) - $t0).TotalSeconds) s. Full file: $out"
-$flags | Sort-Object -Unique | ForEach-Object { "!! $_" | Out-File $out -Append -Encoding utf8; Write-Host "!! $_" -ForegroundColor Yellow }
+# Prioritised: P1 = backdoors and credential theft, P2 = accounts and security switched off, P3 = the rest.
+function Prio($f) {
+    if ($f -match '(?i)backdoor|netcat|ncat|chisel|tunnel|LSA|Notification|Security package|IFEO|SilentProcessExit|accessibility|sethc|utilman|WMI|hidden scheduled|AppCert|AppInit|Winlogon|Userinit|Shell|portproxy|COM hijack|PowerShell profile|reconfigured by|Driver|Service DLL|Suspicious service|Event 1102|cleared|listener|TightVNC|VNC|credential|password log|ntds|valid\.txt|spray') { 1 }
+    elseif ($f -match '(?i)admin|Guest|password|Kerberos|pre-?auth|AS-REP|delegation|Defender|exclusion|firewall|Update|Registry\.pol|audit|DEP|Control Flow|SMB|RDP|NLA|zone transfer|anonymous|LDAP|Safe Browsing|Protected View|macros') { 2 }
+    else { 3 }
+}
+$flags | Sort-Object -Unique | Sort-Object { Prio $_ }, { $_ } | ForEach-Object { $l = "!! P$(Prio $_) $_"; $l | Out-File $out -Append -Encoding utf8; Write-Host $l -ForegroundColor $(if ((Prio $_) -eq 1) { 'Red' } else { 'Yellow' }) }
 Start-Process notepad.exe $out
