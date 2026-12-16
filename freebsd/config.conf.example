@@ -1,0 +1,154 @@
+# freebsd/config.conf - fill this in from the round's README BEFORE running anything with --apply.
+# Copy this file to freebsd/config.conf. It is a bash file: arrays are (space separated), strings are "quoted".
+# Use single quotes around passwords so $ and ! are not expanded.
+# Every "yes" switch below turns one kind of change on; "no" turns it into a report. All are on by default.
+# The example values are a FreeBSD 15 practice README (Halyard Marine Supply). Replace all of them.
+
+# =====================================================================================================================
+# From the README
+# =====================================================================================================================
+# ---- "Authorized Administrators" (names only, drop "(you)") ----
+AUTHORIZED_ADMINS=(wren corin)
+# ---- "Authorized Users" ----
+AUTHORIZED_USERS=(dagny ferris ottilie)
+# The account marked "(you)" (on the practice images: student, auto-logged-in under LightDM). Never deleted, never
+# loses wheel, its password is never changed.
+CURRENT_USER="wren"
+
+# ---- "Critical Services": rc.d script names. sshd/ssh, apache/apache24, mysql/mariadb, samba/smbd are all understood.
+# Never stopped or disabled; started and enabled if found off. Their ports stay open in the firewall.
+REQUIRED_SERVICES=(sshd)
+# ---- Software that must stay installed (pkg names; globs allowed, quote them). Authorized "hacking" tools go here.
+REQUIRED_PACKAGES=(nmap)
+# ---- "Management requires X installed" (pkg names) ----
+INSTALL_PACKAGES=()
+
+# ---- Group and account requests ----
+GROUPS_CREATE=()                 # e.g. (spider)
+GROUP_ADD=()                     # "user:group", e.g. ("dagny:pioneers")
+NEW_USERS=()                     # "name:admin" or "name:standard"; the name must be in a list above
+SET_PASSWORDS=()                 # 'user:password' for weak README passwords and new users, e.g. ('corin:Str0ng&Long-Pass!')
+FORCE_PW_CHANGE=()               # users who must change their password at next login (pw usermod -p 1)
+
+# ---- Forensics: leave "no" until every Forensics Question is answered and saved. While "no", --apply does not
+# delete users, packages, media or files, kill listeners or remove backdoor scripts.
+FORENSICS_DONE="no"
+
+# =====================================================================================================================
+# Decisions made after reading the audit
+# =====================================================================================================================
+DISABLE_SERVICES=()              # rc.d names to disable without asking (others found are offered one by one)
+REMOVE_PACKAGES=()               # pkg names to delete without asking
+REMOVE_FILES=()                  # absolute paths of tools/archives to delete
+MEDIA_KEEP_PATHS=(/usr/local/www /srv /var/ftp /home/ftp)   # media here is reported, never deleted
+
+# =====================================================================================================================
+# 10-users.sh
+# =====================================================================================================================
+USER_DELETE="yes"                # delete accounts (UID >= 1000) not in the README lists (pw userdel -r)
+HIDDEN_USER_FIX="yes"            # delete system-UID accounts that have a usable password (asks first)
+UID0_FIX="yes"                   # delete extra UID 0 accounts: master.passwd line removed, then pwd_mkdb -p
+TOOR_LOCK="yes"                  # the stock "toor" UID 0 account keeps its "*" (disabled) password
+ADMIN_GROUP_FIX="yes"            # wheel holds exactly the authorized admins (pw groupmod wheel -d/-m)
+ADMIN_ONLY_GROUPS=(operator)     # other groups only admins may be in (operator can read disks and shut down)
+DOAS_FIX="yes"                   # doas.conf: drop nopass/keepenv, comment out rules for non-admins (doas -C checked)
+SUDOERS_FIX="yes"                # sudoers: drop NOPASSWD/!authenticate, comment out rules for non-admins (visudo -c checked)
+ROOT_EMPTY_LOCK="yes"            # root with an EMPTY password gets "*" (admins use sudo/doas)
+
+# =====================================================================================================================
+# 20-passwords-pam.sh
+# =====================================================================================================================
+PASS_MINLEN=12                   # login.conf minpasswordlen and pam_passwdqc min=
+PASS_MAX_DAYS=90                 # login.conf passwordtime, and each user's password change date (pw usermod -p)
+PASS_CLASSES="yes"               # pam_passwdqc: refuse passwords with fewer than three character classes
+LOGIN_CONF_FIX="yes"             # /etc/login.conf default class: passwd_format=sha512, minpasswordlen, passwordtime; cap_mkdb
+PASSWDQC_ENABLE="yes"            # /etc/pam.d/passwd: pam_passwdqc.so requisite, enforce=everyone
+NULLOK_FIX="yes"                 # remove nullok from pam_unix.so in /etc/pam.d/* (empty passwords refused)
+PASSWORD_EXPIRY_FIX="yes"        # users whose password never expires get a change date PASS_MAX_DAYS ahead
+WEAK_PW_FIX="yes"                # empty or guessable passwords (not yours) get a generated one, saved in /root/cp-state
+# Not used on FreeBSD (no equivalent): PASS_MIN_DAYS, PASS_REMEMBER, ENABLE_LOCKOUT.
+
+# =====================================================================================================================
+# 30-ssh.sh
+# =====================================================================================================================
+SSH_HARDEN="yes"                 # PermitRootLogin no, PermitEmptyPasswords no (sshd -t checked, then service sshd reload)
+SSH_EXTRA="yes"                  # X11Forwarding no, MaxAuthTries 4, PermitUserEnvironment no, HostbasedAuthentication no, IgnoreRhosts yes
+
+# =====================================================================================================================
+# 40-firewall.sh
+# =====================================================================================================================
+FIREWALL="pf"                    # pf | ipfw (only when the README asks for ipfw) | none (leave the firewall alone)
+FIREWALL_ENABLE="yes"            # pf_enable=YES (or firewall_enable=YES), pflog_enable=YES, and start it
+PF_REWRITE="yes"                 # write a default-deny-in /etc/pf.conf (old one backed up) allowing only required services
+FW_ALLOW=()                      # extra inbound ports, e.g. ("8080/tcp" "53/udp")
+
+# =====================================================================================================================
+# 50-services.sh
+# =====================================================================================================================
+REQUIRED_SERVICES_START="yes"    # required services: <rcvar>=YES and service start
+SYSLOGD_NO_NETWORK="yes"         # syslogd_flags="-ss" (no network socket)
+SENDMAIL_DISABLE="yes"           # sendmail_enable=NONE and the submit/outbound/msp_queue daemons off (unless required)
+INETD_DISABLE="yes"              # inetd_enable=NO (telnetd, ftpd and friends run from it) unless required
+
+# =====================================================================================================================
+# 60-software.sh
+# =====================================================================================================================
+PKG_REMOVE_PROHIBITED="yes"      # offer hacking tools, games, P2P and remote-access packages for pkg delete (asks)
+PURGE_GAMES_SECTION="yes"        # also every package from the ports "games" category
+
+# =====================================================================================================================
+# 70-media.sh
+# =====================================================================================================================
+MEDIA_DELETE="yes"               # offer audio/video under /home for deletion, one directory at a time (asks)
+
+# =====================================================================================================================
+# 80-permissions.sh
+# =====================================================================================================================
+PERM_FIX="yes"                   # master.passwd 600, passwd/group 644, sudoers 440, doas.conf 600, host keys 600 ...
+WORLD_WRITABLE_FIX="yes"         # chmod o-w on world-writable files under /etc /usr /boot /usr/local
+SUID_FIX="yes"                   # remove SUID/SGID from shells/interpreters and from files no package or base owns
+CHFLAGS_FIX="yes"                # clear schg/sappnd/uchg/uappnd on system and user config files (securelevel must be <= 0)
+
+# =====================================================================================================================
+# 90-sysctl.sh
+# =====================================================================================================================
+SYSCTL_FIX="yes"                 # security.bsd.* and net.inet.* hardening in /etc/sysctl.conf, applied now
+SYSCTL_EXTRA="yes"               # also the ASLR sysctls (kern.elf64.aslr.*) and kern.randompid
+LOADER_FIX="yes"                 # /boot/loader.conf: security.bsd.allow_destructive_dtrace=0 and friends
+RC_HARDEN="yes"                  # rc.conf: clear_tmp_enable, icmp_drop_redirect, icmp_log_redirect ... (sysrc)
+ALLOW_IP_FORWARD="no"            # "yes" only if the README says this machine routes traffic
+
+# =====================================================================================================================
+# 100-persistence.sh
+# =====================================================================================================================
+CRON_FIX="yes"                   # remove crontab lines that start nc/socat/shell listeners
+RCLOCAL_FIX="yes"                # remove listener lines from /etc/rc.local (stock FreeBSD has no rc.local)
+RCD_FIX="yes"                    # rc.d scripts from no package and not base that start a listener: disable and remove
+SHELL_RC_FIX="yes"               # remove listener/reverse-shell lines from .profile .shrc .cshrc .login and /etc ones
+KLD_FIX="yes"                    # unload the modules in KLD_REMOVE and stop loading them (loader.conf, kld_list)
+KLD_REMOVE=(linux linux64 linux_common if_tap if_tuntap if_bridge dtraceall dtrace fbt systrace)
+LISTENER_KILL="yes"              # kill nc/socat/shell listeners (asks)
+
+# =====================================================================================================================
+# 110-apps-desktop.sh (only services in REQUIRED_SERVICES are edited)
+# =====================================================================================================================
+DM_HARDEN="yes"                  # LightDM: no guest, hidden user list, no remote login, X not on TCP
+APACHE_HARDEN="yes"              # ServerTokens Prod, ServerSignature Off, TraceEnable Off (apachectl configtest checked)
+NGINX_HARDEN="yes"               # server_tokens off; (nginx -t checked)
+PHP_HARDEN="yes"                 # expose_php Off, allow_url_include Off, display_errors Off in /usr/local/etc/php.ini
+VSFTPD_HARDEN="yes"              # anonymous_enable=NO (unless FTP_MODE), anon_upload/mkdir off, chroot_local_user=YES
+SAMBA_HARDEN="yes"               # smb4.conf: guest ok = no, restrict anonymous = 2, server min protocol = SMB2 (testparm checked)
+MYSQL_HARDEN="yes"               # local-infile=0, bind-address=127.0.0.1 unless the README says remote access
+CHROMIUM_PROFILE_HARDEN="yes"    # Chromium profiles: pop-ups/ads/downloads back to block, Safe Browsing on
+CHROMIUM_CLOSE="yes"             # close a running Chromium of that user first (it rewrites the profile on exit)
+FIREFOX_POLICY="yes"             # /usr/local/lib/firefox/distribution/policies.json: block pop-ups, no telemetry
+FTP_MODE=""                      # "anonymous-only" when the README says FTP users log in only as anonymous
+FTP_ROOT="/var/ftp"              # where the README says the FTP files live
+
+# =====================================================================================================================
+# 120-updates.sh
+# =====================================================================================================================
+PERIODIC_FIX="yes"               # periodic.conf: daily/security status reports on (chksetuid, loginfail, pkg audit ...)
+FREEBSD_UPDATE="yes"             # freebsd-update fetch install (asks; slow; last)
+PKG_UPGRADE="yes"                # pkg upgrade -y (asks; refused if it would remove a protected package)
+PKG_AUDIT="yes"                  # pkg audit -F: list packages with known vulnerabilities
