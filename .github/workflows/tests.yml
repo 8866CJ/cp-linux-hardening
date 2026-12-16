@@ -53,13 +53,13 @@ jobs:
       - uses: actions/checkout@v4
       - name: Pester 5
         run: Install-Module Pester -RequiredVersion 5.7.1 -Force -Scope CurrentUser -SkipPublisherCheck
-      - name: Suite (mocked host: nothing here changes the runner)
+      - name: Suite on a mocked host (nothing here changes the runner)
         run: ./tests/Run-Pester.ps1
       - name: The tests that existed before
         run: ./windows/tests/Test-AuditPreview.ps1
 
   real-windows:
-    # A GitHub-hosted Windows runner is a disposable VM: real accounts, real groups.
+    # A GitHub-hosted Windows runner is a disposable VM, so real accounts and groups are safe here.
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
