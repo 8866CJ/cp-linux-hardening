@@ -1,0 +1,111 @@
+name: tests
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      mutation:
+        description: "run the mutation measurement (slow)"
+        type: boolean
+        default: false
+permissions:
+  contents: read
+
+jobs:
+  static:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Every script parses (bash -n / sh -n / python)
+        run: |
+          fail=0
+          for f in $(git ls-files '*.sh'); do bash -n "$f" || { echo "bash -n failed: $f"; fail=1; }; done
+          python3 -m py_compile forensics-answer.py tests/py/test_forensics_answer.py tests/mutation/mutate.py freebsd/tests/test-forensics.py
+          exit $fail
+      - name: ShellCheck (errors fail the job; warnings are listed)
+        run: |
+          sudo apt-get install -y shellcheck >/dev/null
+          shellcheck -S error -e SC1087 $(git ls-files '*.sh')   # SC1087 flags "$k[[:space:]]" as an array index: a false positive
+          shellcheck -S warning -f gcc $(git ls-files '*.sh') | tail -n 40 || true
+      - name: No file is world-writable or has Windows line endings
+        run: |
+          bad=$(git ls-files -s | awk '$1 ~ /^1006(66|77)/' | head); [ -z "$bad" ] || { echo "$bad"; exit 1; }
+          ! git ls-files '*.sh' '*.conf' '*.example' | xargs grep -l $'\r' || { echo "CRLF found in a script or config"; exit 1; }
+
+  linux:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["debian:12", "ubuntu:22.04"]   # Debian 12 and Ubuntu 22.04 (Linux Mint 21's base)
+    container: ${{ matrix.image }}
+    steps:
+      - name: Install the tools the scripts expect and bats
+        run: |
+          export DEBIAN_FRONTEND=noninteractive
+          for i in 1 2 3; do apt-get update -qq && break; sleep 10; done
+          for i in 1 2 3; do apt-get install -y -qq sudo adduser passwd python3 git ca-certificates procps psmisc iproute2 file findutils >/dev/null && break; sleep 10; done
+          git clone --quiet --depth 1 --branch v1.11.0 https://github.com/bats-core/bats-core /tmp/bats-core
+          /tmp/bats-core/install.sh /usr/local
+          bats --version
+      - uses: actions/checkout@v4
+      - name: Tests written against the README contract and the file-format specs
+        run: bats --print-output-on-failure tests/bats
+      - name: Forensics answer tool on real-format question files
+        run: python3 tests/py/test_forensics_answer.py -v
+      - name: Tests that existed before
+        run: |
+          for t in freebsd/tests/test-*.sh; do bash "$t"; done
+          python3 freebsd/tests/test-forensics.py
+
+  freebsd:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: FreeBSD 14 virtual machine
+        uses: vmactions/freebsd-vm@v1
+        env:
+          CP_TEST_SANDBOX: "1"
+        with:
+          release: "14.2"
+          envs: "CP_TEST_SANDBOX"
+          usesh: true
+          prepare: pkg install -y bash bats-core python3 git
+          run: |
+            bats --print-output-on-failure tests/bats/editors.bats
+            # the tests that existed before were only ever run on Linux; two of them fail on a real FreeBSD
+            # (F-BSD-LOGORDER: log rotation order; F-BSD-TESTPAD: uniq -c padding in the test itself), so they are listed, not gating
+            for t in freebsd/tests/test-*.sh; do bash "$t" || echo "KNOWN FAILURE on FreeBSD: $t (see tests/FINDINGS.md)"; done
+            python3 freebsd/tests/test-forensics.py
+
+  mutation:
+    if: github.event_name == 'workflow_dispatch' && inputs.mutation
+    needs: [linux]
+    runs-on: ubuntu-latest
+    container: debian:12
+    strategy:
+      fail-fast: false
+      matrix:
+        tests: [old, new]
+    steps:
+      - name: Tools
+        run: |
+          export DEBIAN_FRONTEND=noninteractive
+          for i in 1 2 3; do apt-get update -qq && break; sleep 10; done
+          for i in 1 2 3; do apt-get install -y -qq sudo adduser passwd python3 git ca-certificates procps psmisc iproute2 file findutils >/dev/null && break; sleep 10; done
+          git clone --quiet --depth 1 --branch v1.11.0 https://github.com/bats-core/bats-core /tmp/bats-core
+          /tmp/bats-core/install.sh /usr/local
+      - uses: actions/checkout@v4
+      # The FreeBSD library: pure text editing, safe to run four mutants at a time.
+      - name: Mutate the FreeBSD library
+        run: python3 tests/mutation/mutate.py --files freebsd/lib/common.sh,freebsd/lib/pam.sh,freebsd/lib/persist.sh --tests ${{ matrix.tests }} --bats tests/bats/editors.bats --sample 120 --seed 1 --workers 4 --out mut-freebsd-${{ matrix.tests }}.json | tee mut-freebsd-${{ matrix.tests }}.txt
+      # The Linux scripts: their tests create and delete real users in this container, so one mutant at a time.
+      - name: Mutate the Linux library and the users module
+        run: python3 tests/mutation/mutate.py --files lib/common.sh,10-users.sh --tests ${{ matrix.tests }} --bats "tests/bats/lib.bats tests/bats/users.bats tests/bats/config.bats" --sample 100 --seed 1 --workers 1 --out mut-linux-${{ matrix.tests }}.json | tee mut-linux-${{ matrix.tests }}.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mutation-${{ matrix.tests }}
+          path: |
+            mut-*.json
+            mut-*.txt
