@@ -473,13 +473,13 @@ def s_log_requester(q):
     lines = [l for l in text.splitlines() if all(k in l.lower() for k in keys[:1]) and (not keys[1:] or any(k in l.lower() for k in keys[1:]))]
     users = []
     for l in lines:
-        for pat in (r"(?:requested|asked|initiated|triggered)\s+by[=:\s]+['\"]?([a-z_][a-z0-9_.-]*)",
+        for pat in (r"(?:requested|asked|initiated|triggered)\s+by[=:\s]+(?:(?:the|a|local|remote|user|account|admin(?:istrator)?)\s+)*['\"]?([a-z_][a-z0-9_.-]*)",
                     r"\b(?:requester|requested_by|by_user|from_user|actor|operator|login|user|account|uid)[=:]\s*['\"]?([a-z_][a-z0-9_.-]*)",
-                    r"\bby\s+(?:user\s+)?['\"]?([a-z_][a-z0-9_.-]*)"):
+                    r"\bby\s+(?:(?:the|a|local|remote|user|account)\s+)*['\"]?([a-z_][a-z0-9_.-]*)"):
             users += re.findall(pat, l, re.I)
             if users:
                 break
-    users = [u for u in users if u.lower() not in ("admin", "root", "the", "a", "an")] or users
+    users = [u for u in users if u.lower() not in ("admin", "root", "the", "a", "an", "local", "account", "user")] or users
     out = sorted(set(users))
     return out, f"{len(lines)} matching log lines; requesters {out[:5]}"
 
