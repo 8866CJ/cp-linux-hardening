@@ -20,11 +20,11 @@ if (-not (Get-Command Get-BadPolEntries -ErrorAction SilentlyContinue)) {
     $cpxToolkit = Join-Path $PSScriptRoot 'CyberPatriot-Toolkit.ps1'
     if (Test-Path -LiteralPath $cpxToolkit) {
         foreach ($cpxAst in [System.Management.Automation.Language.Parser]::ParseFile($cpxToolkit, [ref]$null, [ref]$null).EndBlock.Statements) {
-            if ($cpxAst -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $cpxAst.Name -in 'Read-PolFile', 'Get-BadPolEntries') { . ([scriptblock]::Create($cpxAst.Extent.Text)) }
+            if ($cpxAst -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $cpxAst.Name -in 'Read-PolFile', 'Get-BadPolEntries', 'Get-PolFiles') { . ([scriptblock]::Create($cpxAst.Extent.Text)) }
         }
     }
 }
-$PolFiles = [ordered]@{ computer = "$env:windir\System32\GroupPolicy\Machine\Registry.pol"; user = "$env:windir\System32\GroupPolicy\User\Registry.pol" }
+$PolFiles = if (Get-Command Get-PolFiles -ErrorAction SilentlyContinue) { Get-PolFiles } else { [ordered]@{ computer = "$env:windir\System32\GroupPolicy\Machine\Registry.pol"; user = "$env:windir\System32\GroupPolicy\User\Registry.pol" } }
 
 function Get-ExtraWinlogon {
     $w = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon' -ErrorAction SilentlyContinue
@@ -272,7 +272,7 @@ $Extras = [ordered]@{
         Fix    = { Set-ExploitProtection }
     }
     PolicyFile = @{
-        Label  = 'Local Group Policy files (Registry.pol, computer and user) that switch a protection off - they undo registry fixes at every policy refresh'
+        Label  = 'Group Policy files (Registry.pol: local computer and user, and on a domain controller every domain policy) that switch a protection off - they undo registry fixes at every policy refresh'
         Detect = { foreach ($s in $PolFiles.Keys) {
                 Get-BadPolEntries 'Defender', 'Update', 'Security' $PolFiles[$s] | ForEach-Object {
                     "${s}: $($_.Key)\$($_.Name) = $(if ($_.Type -eq 4 -and $_.Data.Length -ge 4) { [BitConverter]::ToInt32($_.Data, 0) } else { [Text.Encoding]::Unicode.GetString($_.Data).TrimEnd([char]0) })" } } }
@@ -311,7 +311,7 @@ $Extras = [ordered]@{
             Ok 'Automatic Maintenance enabled; password required on wake' }
     }
     DcDirectory = @{
-        Label  = 'Domain controller: directory settings an attacker uses (anyone may join computers, anonymous LDAP, Everyone in Pre-Windows 2000 access, users trusted for delegation)'
+        Label  = 'Domain controller: directory settings an attacker uses (anyone may join computers, anonymous LDAP, Everyone in Pre-Windows 2000 access, users trusted for delegation, users who may copy every password hash with DCSync)'
         Detect = { if (Get-Command Get-ADDomain -ErrorAction SilentlyContinue) { $d = Get-ADDomain; $dn = $d.DistinguishedName
                 $q = (Get-ADObject $dn -Properties 'ms-DS-MachineAccountQuota').'ms-DS-MachineAccountQuota'; if ($q -gt 0) { "any user may join $q computers to the domain (ms-DS-MachineAccountQuota)" }
                 $h = "$((Get-ADObject "CN=Directory Service,CN=Windows NT,CN=Services,CN=Configuration,$((Get-ADRootDSE).rootDomainNamingContext)" -Properties dsHeuristics).dsHeuristics)"
@@ -320,7 +320,8 @@ $Extras = [ordered]@{
                 Get-ADUser -Filter 'TrustedForDelegation -eq $true -or TrustedToAuthForDelegation -eq $true' | ForEach-Object { "user trusted for delegation: $($_.SamAccountName)" }
                 Get-ADUser -Filter 'DoesNotRequirePreAuth -eq $true' | ForEach-Object { "Kerberos pre-authentication not required (AS-REP roastable): $($_.SamAccountName)" }
                 Get-ExtraRoastableUsers | ForEach-Object { "user with a service principal name (Kerberoastable): $($_.SamAccountName) = $($_.ServicePrincipalName -join ', ')" }
-                Get-ExtraAdminSdHolderAces | ForEach-Object { "AdminSDHolder grants $($_.Rights) to user $($_.Who) (copied to every protected admin account and group)" } } }
+                Get-ExtraAdminSdHolderAces | ForEach-Object { "AdminSDHolder grants $($_.Rights) to user $($_.Who) (copied to every protected admin account and group)" }
+                Get-ExtraReplicationAces | Group-Object Who | ForEach-Object { "user $($_.Name) may copy every password hash from the domain (DCSync): $(($_.Group | ForEach-Object Right | Sort-Object -Unique) -join ', ') on $dn" } } }
         Fix    = { $dn = (Get-ADDomain).DistinguishedName
             try { Set-ADObject $dn -Replace @{ 'ms-DS-MachineAccountQuota' = 0 } -ErrorAction Stop; Ok 'Only administrators can join computers to the domain (quota 0)' } catch { Warn "Machine account quota: $($_.Exception.Message)" }
             $ds = "CN=Directory Service,CN=Windows NT,CN=Services,CN=Configuration,$((Get-ADRootDSE).rootDomainNamingContext)"
@@ -331,6 +332,11 @@ $Extras = [ordered]@{
             Get-ADUser -Filter 'DoesNotRequirePreAuth -eq $true' | ForEach-Object { Set-ADAccountControl $_ -DoesNotRequirePreAuth $false; Ok "Kerberos pre-authentication required for $($_.SamAccountName)" }
             foreach ($u in Get-ExtraRoastableUsers) {
                 Set-ADUser $u -ServicePrincipalNames @{ Remove = @($u.ServicePrincipalName) }; Ok "Removed service principal names from user $($u.SamAccountName) ($($u.ServicePrincipalName -join ', '))" }
+            $rep = @(Get-ExtraReplicationAces)
+            if ($rep) {
+                $acl = Get-Acl "AD:\$dn"
+                foreach ($r in $rep) { [void]$acl.RemoveAccessRule($r.Ace) }
+                Set-Acl "AD:\$dn" $acl; Ok "Removed directory replication (DCSync) rights from $(@($rep | ForEach-Object Who | Sort-Object -Unique) -join ', ')" }
             $bad = @(Get-ExtraAdminSdHolderAces)
             if ($bad) {
                 # Remove the user's entries from AdminSDHolder and from every protected object SDProp already copied them to.
@@ -343,12 +349,12 @@ $Extras = [ordered]@{
                 } } }
     }
     DefaultProfile = @{
-        Label  = 'Default user profile (C:\Users\Default\NTUSER.DAT, copied into every new account): Run entries or weakened settings'
-        Detect = { Invoke-ExtraDefaultHive { param($r) Get-ExtraDefaultProfile $r | ForEach-Object { "$($_.Key)\$($_.Name) = $($_.Value)" } } }
-        Fix    = { Invoke-ExtraDefaultHive { param($r) foreach ($b in @(Get-ExtraDefaultProfile $r)) {
+        Label  = 'Default user profile (C:\Users\Default\NTUSER.DAT, copied into every new account) and the logon screen''s profile (HKEY_USERS\.DEFAULT, runs as SYSTEM): Run entries, screen savers or weakened settings'
+        Detect = { Invoke-ExtraProfileHives { param($what, $r) Get-ExtraDefaultProfile $r | ForEach-Object { "${what}: $($_.Key)\$($_.Name) = $($_.Value)" } } }
+        Fix    = { Invoke-ExtraProfileHives { param($what, $r) foreach ($b in @(Get-ExtraDefaultProfile $r)) {
                     Remove-ItemProperty "$r\$($b.Key)" -Name $b.Name -ErrorAction SilentlyContinue
                     if ($b.Kind -eq 'run') { $f = Get-ExtraCommandFile $b.Value; if ($f -and $f -notmatch '(?i)^C:\\(Windows|Program Files)' -and (Test-Path -LiteralPath $f)) { Move-ToQuarantine $f } }
-                    Ok "Default profile: removed $($b.Key)\$($b.Name) ($($b.Value))" } } }
+                    Ok "${what}: removed $($b.Key)\$($b.Name) ($($b.Value))" } } }
     }
     ComTasks = @{
         Label  = 'Scheduled tasks (hidden ones too) whose action runs a COM handler DLL from outside Windows / Program Files'
@@ -493,6 +499,21 @@ function Get-ExtraAdminSdHolderAces {
         Where-Object { $_.AccessControlType -eq 'Allow' -and $users["$($_.IdentityReference)".ToLower()] -and "$($_.IdentityReference)" -notmatch '\\(Administrator|krbtgt)$' } |
         ForEach-Object { [pscustomobject]@{ Who = "$($_.IdentityReference)"; Rights = "$($_.ActiveDirectoryRights)" } }
 }
+# Allow entries on the domain root for individual user accounts that give the directory-replication rights
+# (Replicating Directory Changes / ... All / ... In Filtered Set) or full control: enough to pull every password hash (DCSync).
+# Windows grants these only to domain controllers and the admin groups.
+function Get-ExtraReplicationAces {
+    Import-Module ActiveDirectory -ErrorAction SilentlyContinue
+    $d = Get-ADDomain; $nb = $d.NetBIOSName
+    $users = @{}; Get-ADUser -Filter * | ForEach-Object { $users["$nb\$($_.SamAccountName)".ToLower()] = $true }
+    $rights = @{ '1131f6aa-9c07-11d1-f79f-00c04fc2dcd2' = 'Replicating Directory Changes'; '1131f6ad-9c07-11d1-f79f-00c04fc2dcd2' = 'Replicating Directory Changes All'; '89e95b76-444d-4c62-991a-0facbeda640c' = 'Replicating Directory Changes In Filtered Set' }
+    (Get-Acl "AD:\$($d.DistinguishedName)").Access |
+        Where-Object { $_.AccessControlType -eq 'Allow' -and -not $_.IsInherited -and $users["$($_.IdentityReference)".ToLower()] -and "$($_.IdentityReference)" -notmatch '\\Administrator$' } |
+        ForEach-Object {
+            $r = if ($rights.ContainsKey("$($_.ObjectType)")) { $rights["$($_.ObjectType)"] }
+                 elseif ("$($_.ActiveDirectoryRights)" -match 'GenericAll|WriteDacl|WriteOwner') { "$($_.ActiveDirectoryRights)" }
+            if ($r) { [pscustomobject]@{ Who = "$($_.IdentityReference)"; Right = $r; Ace = $_ } } }
+}
 function Get-ExtraGroupMembers($g) {
     try { @(([ADSI]"WinNT://$env:COMPUTERNAME/$g,group").psbase.Invoke('Members') | ForEach-Object { $_.GetType().InvokeMember('Name', 'GetProperty', $null, $_, $null) }) } catch { @() }
 }
@@ -613,7 +634,16 @@ function Invoke-ExtraDefaultHive([scriptblock]$Do) {
         for ($i = 0; $i -lt 5; $i++) { [gc]::Collect(); [gc]::WaitForPendingFinalizers(); & reg.exe unload $m 2>&1 | Out-Null; if (-not $LASTEXITCODE) { break }; Start-Sleep 1 }
     }
 }
+# Runs $Do for the Default profile hive (loaded for the call) and for HKEY_USERS\.DEFAULT (the logon screen, SYSTEM).
+function Invoke-ExtraProfileHives([scriptblock]$Each) {   # not $Do: inside Invoke-ExtraDefaultHive that name is its own parameter
+    Invoke-ExtraDefaultHive { param($r) & $Each 'Default profile' $r }
+    & $Each 'Logon screen (HKEY_USERS\.DEFAULT)' 'Registry::HKEY_USERS\.DEFAULT'
+}
 function Get-ExtraDefaultProfile($Root) {
+    # a screen saver outside Windows: the logon screen's runs as SYSTEM, the Default profile's in every new account
+    $scr = (Get-ItemProperty "$Root\Control Panel\Desktop" -ErrorAction SilentlyContinue).'SCRNSAVE.EXE'
+    if ($scr -and [Environment]::ExpandEnvironmentVariables("$scr") -notmatch "^$([regex]::Escape($env:windir))\\") {
+        [pscustomobject]@{ Key = 'Control Panel\Desktop'; Name = 'SCRNSAVE.EXE'; Value = "$scr"; Kind = 'run' } }
     foreach ($rk in 'Run', 'RunOnce') {
         $p = Get-ItemProperty "$Root\Software\Microsoft\Windows\CurrentVersion\$rk" -ErrorAction SilentlyContinue; if (-not $p) { continue }
         foreach ($v in $p.PSObject.Properties | Where-Object { $_.Name -notmatch '^PS' }) {

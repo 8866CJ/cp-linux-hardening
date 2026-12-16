@@ -237,8 +237,10 @@ foreach ($q in $questions) {
     }
 
     # Folders the question names: what is in them (compressed logs, certificates, small text files are opened).
-    foreach ($m in [regex]::Matches($body, '\b[A-Za-z]:\\[^\s"''<>|?*,;()]+')) {
-        $d = $m.Value.TrimEnd('.', ':', '\')
+    # ...and shares it names by name (NETLOGON = the domain's logon scripts, SYSVOL, or any other share on this machine)
+    $named = @(foreach ($sh in @(Get-SmbShare -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Name -notmatch '\$$' })) {
+        if ($body -match "(?i)\b$([regex]::Escape($sh.Name))\b" -or ($sh.Name -eq 'NETLOGON' -and $body -match '(?i)logon scripts?')) { $sh.Path } })
+    foreach ($d in @(@([regex]::Matches($body, '\b[A-Za-z]:\\[^\s"''<>|?*,;()]+') | ForEach-Object { $_.Value.TrimEnd('.', ':', '\') }) + $named | Select-Object -Unique)) {
         if ($d.Length -le 3 -or -not (Test-Path -LiteralPath $d -PathType Container)) { continue }
         W "    FOLDER $d  owner $(Get-Owner $d)"
         foreach ($f in @(Get-ChildItem -LiteralPath $d -Recurse -File -Force -ErrorAction SilentlyContinue | Select-Object -First 25)) { Show-File $f -Hashes:$wantHash }

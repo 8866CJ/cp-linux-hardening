@@ -550,7 +550,7 @@ function Set-SecurityOptions {
         Set-Reg $srv DisableCompression 1 'SMB compression disabled'
     }
     # Local Group Policy files (computer and user) re-apply what they hold at every refresh and would undo the settings above.
-    foreach ($pol in "$env:windir\System32\GroupPolicy\Machine\Registry.pol", "$env:windir\System32\GroupPolicy\User\Registry.pol") { [void](Remove-BadPolEntries 'Security' $pol) }
+    foreach ($pol in @((Get-PolFiles).Values)) { [void](Remove-BadPolEntries 'Security' $pol) }
     Info 'Some options apply after reboot / re-login.'
     if ($IsDC -and (Get-Command Set-DcSecurity -ErrorAction SilentlyContinue)) { Head 'Domain controller security options'; Set-DcSecurity }
 }
@@ -663,6 +663,24 @@ function Read-PolFile($Path) {
 # Entries in a policy file that switch a protection off. $Area: 'Defender', 'Update', 'Security' (any mix).
 # $Path: the computer file (default) or the user one, GroupPolicy\User\Registry.pol, which applies to every account.
 # 'Security' entries carry .Safe, the value the setting should have once the policy no longer forces it.
+# Registry.pol files that apply here: the local policy, and on a domain controller every domain policy in SYSVOL
+# (the Default Domain Policy reaches every computer, the Default Domain Controllers Policy this one).
+function Get-PolFiles {
+    $f = [ordered]@{ computer = "$env:windir\System32\GroupPolicy\Machine\Registry.pol"; user = "$env:windir\System32\GroupPolicy\User\Registry.pol" }
+    $sv = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\Netlogon\Parameters' -ErrorAction SilentlyContinue).SysVol
+    if ($sv) {
+        foreach ($d in @(Get-ChildItem "$sv\*\Policies\{*}" -Directory -ErrorAction SilentlyContinue)) {
+            $name = $d.Name
+            try { $name = (Get-GPO -Guid $d.Name.Trim('{}') -ErrorAction Stop).DisplayName } catch { }
+            foreach ($s in 'Machine', 'User') {
+                $p = Join-Path $d.FullName "$s\Registry.pol"
+                if (Test-Path -LiteralPath $p) { $f["domain policy '$name' ($(if ($s -eq 'Machine') { 'computer' } else { 'user' }))"] = $p }
+            }
+        }
+    }
+    $f
+}
+
 function Get-BadPolEntries([string[]]$Area = @('Defender', 'Update'), $Path = "$env:windir\System32\GroupPolicy\Machine\Registry.pol") {
     if (-not (Test-Path -LiteralPath $Path)) { return }
     # key (end of the path), value name, unsafe when the DWORD is (ne = not / eq = equal to) the number, safe value
@@ -690,7 +708,9 @@ function Get-BadPolEntries([string[]]$Area = @('Defender', 'Update'), $Path = "$
     }
 }
 function Remove-BadPolEntries([string[]]$Area = @('Defender', 'Update'), $Path = "$env:windir\System32\GroupPolicy\Machine\Registry.pol") {
-    $bad = @(try { Get-BadPolEntries $Area $Path } catch { Warn "Local Group Policy file: $($_.Exception.Message) - check gpedit.msc by hand"; @() })
+    $gpo = if ($Path -match '(?i)\\Policies\\(\{[0-9A-F-]+\})\\(Machine|User)\\Registry\.pol$') { $matches[1] }
+    $what = if ($gpo) { "Domain Group Policy $gpo" } else { 'Local Group Policy file' }
+    $bad = @(try { Get-BadPolEntries $Area $Path } catch { Warn "${what}: $($_.Exception.Message) - check it in the Group Policy editor by hand"; @() })
     if (-not $bad) { return $false }
     $user = $Path -match '(?i)\\User\\Registry\.pol$'
     $keep = @(Read-PolFile $Path | Where-Object { $x = $_; -not ($bad | Where-Object { $_.Key -eq $x.Key -and $_.Name -eq $x.Name }) })
@@ -699,7 +719,18 @@ function Remove-BadPolEntries([string[]]$Area = @('Defender', 'Update'), $Path =
     foreach ($e in $keep) { $ms.Write($e.Raw, 0, $e.Raw.Length) }
     [IO.File]::WriteAllBytes($Path, $ms.ToArray())
     $scope = if ($user) { 'user' } else { 'computer' }
-    foreach ($e in $bad) { Ok "Local Group Policy file ($scope): removed $($e.Key -replace '^.*\\Policies\\', '')\$($e.Name) (it switched a protection off at every policy refresh)" }
+    if ($gpo) {   # a changed domain policy applies only when its version goes up (GPT.INI and the directory must agree)
+        $step = if ($user) { 65536 } else { 1 }
+        $ini = Join-Path (Split-Path (Split-Path $Path)) 'GPT.INI'
+        $txt = Get-Content -LiteralPath $ini -Raw -ErrorAction SilentlyContinue
+        if ($txt -match '(?im)^Version=(\d+)') {
+            $v = [int64]$matches[1] + $step
+            [IO.File]::WriteAllText($ini, ($txt -replace '(?im)^Version=\d+', "Version=$v"))
+            try { Import-Module ActiveDirectory -ErrorAction Stop; Set-ADObject "CN=$gpo,CN=Policies,CN=System,$((Get-ADDomain).DistinguishedName)" -Replace @{ versionNumber = [int]$v } }
+            catch { Warn "${what}: could not raise its version in the directory ($($_.Exception.Message))" }
+        }
+    }
+    foreach ($e in $bad) { Ok "$what ($scope): removed $($e.Key -replace '^.*\\Policies\\', '')\$($e.Name) (it switched a protection off at every policy refresh)" }
     gpupdate /target:$scope /force | Out-Null
     # The policy no longer forces these: give each setting its safe value where the policy had applied it.
     foreach ($e in @($bad | Where-Object { $null -ne $_.Safe })) {
@@ -952,7 +983,16 @@ function Uninstall-App($p) {
         elseif ($cmd -match 'icarus\.exe') { $cmd += ' /silent' }   # without it CCleaner 7's uninstaller waits for a click
     }
     Info "Running: $cmd  (finish any uninstaller window that opens)"
-    if ($Auto -and -not $msi) {   # GUI uninstallers would block the run - leave their windows open and move on
+    $silent = $p.QuietUninstallString -or $cmd -match '\s/(VERYSILENT|S|silent)(\s|$)'
+    if ($Auto -and -not $msi -and $silent) {
+        # Run silent uninstallers one at a time: two NSIS uninstallers started together (Wireshark + FileZilla Server)
+        # left the second program installed. NSIS hands off to a copy of itself (Au_.exe / Un_*.exe) in %TEMP%, so wait for that too.
+        $proc = Start-Process cmd.exe "/c `"$cmd`"" -PassThru
+        $until = (Get-Date).AddSeconds(180)
+        while ((Get-Date) -lt $until -and (-not $proc.HasExited -or (Get-Process Au_, Un_* -ErrorAction SilentlyContinue))) { Start-Sleep 2 }
+        if (Get-Installed | Where-Object { $_.DisplayName -eq $p.DisplayName }) { Warn "$($p.DisplayName) is still installed after its uninstaller - remove it by hand" }
+        else { Ok "Uninstalled $($p.DisplayName)" }
+    } elseif ($Auto -and -not $msi) {   # GUI uninstallers would block the run - leave their windows open and move on
         Start-Process cmd.exe "/c `"$cmd`""; Ok "Started uninstaller for $($p.DisplayName) - click through its window"
     } else { Start-Process cmd.exe "/c `"$cmd`"" -Wait; Ok "Ran uninstaller for $($p.DisplayName)" }
 }
@@ -2573,7 +2613,7 @@ function Invoke-FinalCheck {
     foreach ($sh in @($Cfg.Shares)) { if ($sh.Name -and -not (Get-SmbShare -Name $sh.Name -ErrorAction SilentlyContinue)) { Warn "README share $($sh.Name) does not exist" } }
     foreach ($n in @($Cfg.Admins) + @($Cfg.Users)) { if ($n -and -not $IsDC -and -not (Get-LocalUser -Name $n -ErrorAction SilentlyContinue)) { Warn "README account $n does not exist" } }
     if ($IsDC -and (Get-Command Test-DcHealth -ErrorAction SilentlyContinue)) { Test-DcHealth }
-    $pol = @(foreach ($pf in "$env:windir\System32\GroupPolicy\Machine\Registry.pol", "$env:windir\System32\GroupPolicy\User\Registry.pol") { try { Get-BadPolEntries 'Defender', 'Update', 'Security' $pf } catch { } })
+    $pol = @(foreach ($pf in @((Get-PolFiles).Values)) { try { Get-BadPolEntries 'Defender', 'Update', 'Security' $pf } catch { } })
     if ($pol) { Warn "Local Group Policy file still switches a protection off: $(($pol | ForEach-Object { $_.Name }) -join ', ') - gpedit.msc > set those policies to Not Configured" }
     $ep = @(Get-ExploitProtectionOff); if ($ep) { Warn "Exploit protection still off system-wide: $($ep -join ', ')" }
     # A README that says 'keep Windows up to date' is scored on the patch level; this shows how far behind the image is.
