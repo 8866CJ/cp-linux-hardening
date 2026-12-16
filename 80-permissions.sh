@@ -64,8 +64,12 @@ while IFS= read -r -d '' f; do
   owner=$(pkg_owner "$f")
   case $(basename "$f") in
     bash|sh|dash|zsh|find|vim*|vi|nano|less|more|python*|perl*|ruby*|awk|gawk|mawk|sed|cp|mv|cat|tar|nmap|nc*|env|tee|dd|systemctl|docker)
-      report "DANGEROUS SUID/SGID: $f ($(stat -c %A "$f")) - remove the bit: chmod u-s,g-s $f" ;;
-    *) report "unusual SUID/SGID: $f ($(stat -c %A "$f"), package: ${owner:-NONE}) - if it should not have it: chmod u-s,g-s $f" ;;
+      if [[ ${SUID_FIX,,} != no ]]; then fix "remove SUID/SGID from $f ($(stat -c %A "$f")): a shell or tool with root rights" chmod u-s,g-s "$f"
+      else report "DANGEROUS SUID/SGID: $f ($(stat -c %A "$f")) - remove the bit: chmod u-s,g-s $f"; fi ;;
+    *)
+      # A SUID/SGID file that no package owns is a planted root shell or helper (often a renamed shell copy).
+      if [[ -z $owner && ${SUID_FIX,,} != no ]]; then fix "remove SUID/SGID from $f ($(stat -c %A "$f"); belongs to no package)" chmod u-s,g-s "$f"
+      else report "unusual SUID/SGID: $f ($(stat -c %A "$f"), package: ${owner:-NONE}) - if it should not have it: chmod u-s,g-s $f"; fi ;;
   esac
 done < <(find / -xdev \( -perm -4000 -o -perm -2000 \) -type f -print0 2>/dev/null)
 

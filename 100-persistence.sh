@@ -20,6 +20,14 @@ remove_backdoor() {
   return 0
 }
 
+remove_unit() { # unit unit-file [timer-file]
+  local u=$1 uf=$2 tf=${3:-}
+  [[ -n $tf && -f $tf ]] && { systemctl disable --now "${u%.service}.timer"; backup_file "$tf"; rm -f "$tf"; }
+  systemctl disable --now "$u"; backup_file "$uf"; rm -f "$uf"
+  rm -f "/etc/systemd/system/multi-user.target.wants/$u" "/etc/systemd/system/timers.target.wants/${u%.service}.timer"
+  systemctl daemon-reload; systemctl reset-failed "$u" 2>/dev/null; return 0
+}
+
 # ---------- listeners ----------
 section "Listening programs that are shells, interpreters or netcat"
 found=0
@@ -39,6 +47,17 @@ while read -r line; do
   found=1
   unit=$(grep -oE '[^/]+\.service' "/proc/$pid/cgroup" 2>/dev/null | head -1)
   report "$name (pid $pid) listens on $addr | command: $cmd| started by: ${unit:-pid $(awk '{print $4}' "/proc/$pid/stat" 2>/dev/null)}"
+  # Started by a systemd unit that no package installed (often with a timer of the same name that restarts it):
+  # killing the process is not enough. The unit and its timer are stopped, disabled and deleted.
+  ufile=""; [[ -n $unit ]] && ufile=$(systemctl show -p FragmentPath --value "$unit" 2>/dev/null)
+  if [[ -n $ufile && -f $ufile && ${PERSIST_UNIT_FIX,,} != no ]] && ! is_pkg_file "$ufile" && ! is_protected_path "$ufile" && ! is_protected_service "${unit%.service}"; then
+    tfile=$(systemctl show -p FragmentPath --value "${unit%.service}.timer" 2>/dev/null)
+    if ! is_apply; then would "remove the unit that starts this listener: $ufile ${tfile:+and its timer $tfile}"
+    elif forensics_gate "remove unit $unit"; then
+      fix "remove backdoor unit $unit (and timer) that starts $name on $addr" remove_unit "$unit" "$ufile" "$tfile"
+    fi
+    continue
+  fi
   case $name in
     nc|ncat|netcat|nc.traditional|nc.openbsd)
       if is_apply && forensics_gate "kill netcat listener pid $pid"; then
