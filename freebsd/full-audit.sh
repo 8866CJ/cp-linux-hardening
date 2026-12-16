@@ -139,7 +139,7 @@ awk -F'\t' '$1=="unowned" {print $2 "\t" $3}' "$TMPD/cls" | sort | awk -F'\t' 'l
 info "-- immutable / append-only flags (chflags schg, sappnd, uchg, uappnd)"
 awk -F'\t' '$1=="flags" {print $2 "\t" $3}' "$TMPD/cls" | while IFS=$'\t' read -r p d; do
   is_protected_path "$p" && { line "protected: $p ($d)"; continue; }
-  case $p in /var/empty|/usr/lib/librt.so*|/lib/libc.so*|/lib/libcrypt.so*|/lib/libthr.so*|/libexec/ld-elf*.so*|/usr/lib/libc.so*|/sbin/init|/bin/rcp|/usr/bin/chpass|/usr/bin/login|/usr/bin/opie*|/usr/bin/passwd|/usr/bin/su|/usr/bin/crontab|/usr/bin/ypchpass|/usr/bin/chfn|/usr/bin/chsh|/usr/bin/ypchfn|/usr/bin/ypchsh|/usr/bin/yppasswd|/lib/libcrypt*|/usr/lib32/*|/libexec/ld-elf32*|/lib/libsys.so*|/usr/libexec/ld-elf*)
+  case $p in /var/empty|/.sujournal|/lib/librt.so*|/usr/lib/librt.so*|/lib/libc.so*|/lib/libcrypt.so*|/lib/libthr.so*|/libexec/ld-elf*.so*|/usr/lib/libc.so*|/sbin/init|/bin/rcp|/usr/bin/chpass|/usr/bin/login|/usr/bin/opie*|/usr/bin/passwd|/usr/bin/su|/usr/bin/crontab|/usr/bin/ypchpass|/usr/bin/chfn|/usr/bin/chsh|/usr/bin/ypchfn|/usr/bin/ypchsh|/usr/bin/yppasswd|/lib/libcrypt*|/usr/lib32/*|/libexec/ld-elf32*|/lib/libsys.so*|/usr/libexec/ld-elf*)
     line "stock flag: $p ($d)" ;;   # base installs these schg on purpose
   *) flag 1 "file locked with chflags ($d): $p - clear with chflags no${d%%,*} (securelevel must be <= 0)" ;;
   esac
@@ -153,6 +153,7 @@ cut -f10- "$TMPD/inv" | grep -E '/\.[^/]+$' | while IFS= read -r p; do
   n=$(basename "$p")
   case $p in /home/*/*/*|/usr/home/*/*/*|/root/*/*) continue ;; esac     # inside a dot dir already listed
   case $p in /usr/local/*|/usr/share/*|/usr/include/*|/usr/lib/*|/var/db/*|/var/run/*|/var/cache/*|/usr/tests/*|/var/lib/*|/usr/libdata/*) continue ;; esac
+  case $p in /tmp/.X11-unix|/tmp/.XIM-unix|/tmp/.ICE-unix|/tmp/.font-unix|/tmp/.Test-unix) continue ;; esac   # X/ICE sockets
   [[ $p == /.snap || $p == /.sujournal || $p == */.snap || $p == */.sujournal || $p == /etc/.pwd.lock || $p == /etc/skel/* || $p == /usr/share/skel/* ]] && continue
   [[ $n =~ $OKHIDDEN ]] && [[ $p == /home/* || $p == /usr/home/* || $p == /root/* || $p == /.cshrc || $p == /.profile ]] && continue
   is_protected_path "$p" && continue
