@@ -6,6 +6,8 @@ BeforeDiscovery {
     $script:Real = ($env:GITHUB_ACTIONS -eq 'true') -and (Test-Path 'C:\cp-test-sandbox')
 }
 BeforeAll {
+    # BeforeDiscovery variables do not exist in the run phase: decide again
+    $script:Real = ($env:GITHUB_ACTIONS -eq 'true') -and (Test-Path 'C:\cp-test-sandbox')
     if (-not $script:Real) { return }
     . $PSScriptRoot\..\pester\Loader.ps1
     . ([scriptblock]::Create((Get-ToolkitSource)))
