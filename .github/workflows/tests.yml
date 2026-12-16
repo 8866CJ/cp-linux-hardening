@@ -43,8 +43,8 @@ jobs:
       - name: Install the tools the scripts expect and bats
         run: |
           export DEBIAN_FRONTEND=noninteractive
-          apt-get update -qq
-          apt-get install -y -qq sudo adduser passwd python3 git ca-certificates procps psmisc iproute2 file findutils >/dev/null
+          for i in 1 2 3; do apt-get update -qq && break; sleep 10; done
+          for i in 1 2 3; do apt-get install -y -qq sudo adduser passwd python3 git ca-certificates procps psmisc iproute2 file findutils >/dev/null && break; sleep 10; done
           git clone --quiet --depth 1 --branch v1.11.0 https://github.com/bats-core/bats-core /tmp/bats-core
           /tmp/bats-core/install.sh /usr/local
           bats --version
@@ -91,8 +91,8 @@ jobs:
       - name: Tools
         run: |
           export DEBIAN_FRONTEND=noninteractive
-          apt-get update -qq
-          apt-get install -y -qq sudo adduser passwd python3 git ca-certificates procps psmisc iproute2 file findutils >/dev/null
+          for i in 1 2 3; do apt-get update -qq && break; sleep 10; done
+          for i in 1 2 3; do apt-get install -y -qq sudo adduser passwd python3 git ca-certificates procps psmisc iproute2 file findutils >/dev/null && break; sleep 10; done
           git clone --quiet --depth 1 --branch v1.11.0 https://github.com/bats-core/bats-core /tmp/bats-core
           /tmp/bats-core/install.sh /usr/local
       - uses: actions/checkout@v4
