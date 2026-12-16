@@ -120,8 +120,13 @@ $Extras = [ordered]@{
         Label  = 'BITS transfer jobs (any user) that run a command when they finish or fail - a persistence trick that survives reboots'
         Detect = { Get-ExtraBitsJobs | ForEach-Object { "$($_.Name) (owner $($_.Owner)): runs $($_.Notify)" } }
         Fix    = { foreach ($j in Get-ExtraBitsJobs) {
-                Get-BitsTransfer -AllUsers -ErrorAction SilentlyContinue | Where-Object { "$($_.JobId)" -eq $j.Guid -or $_.DisplayName -eq $j.Name } | Remove-BitsTransfer -ErrorAction SilentlyContinue
-                foreach ($f in [regex]::Matches($j.Notify, '(?i)[a-z]:\\[^"<>|]+?\.(cmd|bat|ps1|vbs|js|exe)\b')) {
+                # Another account's job (often SYSTEM's) can only be cancelled from a logged-on session or by its owner:
+                # try here first, then as SYSTEM, and only report what is really gone.
+                $mine = @(Get-BitsTransfer -AllUsers -ErrorAction SilentlyContinue | Where-Object { "$($_.JobId)" -eq $j.Guid.Trim('{}') })
+                foreach ($x in $mine) { try { Remove-BitsTransfer $x -ErrorAction Stop } catch { } }
+                if (Get-ExtraBitsJobs | Where-Object { $_.Guid -eq $j.Guid }) { Invoke-ExtraAsSystem "bitsadmin.exe /cancel $($j.Guid)" | Out-Null }
+                if (Get-ExtraBitsJobs | Where-Object { $_.Guid -eq $j.Guid }) { Warn "BITS job $($j.Name) is still there - remove it by hand: bitsadmin /cancel $($j.Guid)"; continue }
+                foreach ($f in [regex]::Matches($j.Notify, '(?i)[a-z]:\\[^"''<>|]+?\.(cmd|bat|ps1|vbs|js|exe)\b')) {
                     if ($f.Value -notmatch '(?i)\\Windows\\System32\\cmd\.exe$' -and (Test-Path -LiteralPath $f.Value)) { Move-ToQuarantine $f.Value } }
                 Ok "Removed BITS job $($j.Name) (ran $($j.Notify))" } }
     }
@@ -362,6 +367,19 @@ function Get-ExtraOfficeMacros {
             }
         }
     }
+}
+# Run one command line as LocalSystem through a one-shot scheduled task (for what Windows refuses an admin's batch or
+# remote session, such as cancelling another account's BITS job). Returns the command's output.
+function Invoke-ExtraAsSystem([string]$Command, [int]$TimeoutSec = 60) {
+    $id = 'cp-sys-' + [guid]::NewGuid().ToString('N').Substring(0, 8); $out = Join-Path $env:ProgramData "$id.out"
+    try {
+        $a = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument "/c $Command > `"$out`" 2>&1"
+        Register-ScheduledTask -TaskName $id -Action $a -User 'SYSTEM' -RunLevel Highest -Force -ErrorAction Stop | Out-Null
+        Start-ScheduledTask -TaskName $id; $end = (Get-Date).AddSeconds($TimeoutSec)
+        do { Start-Sleep -Milliseconds 700; $t = Get-ScheduledTask -TaskName $id -ErrorAction SilentlyContinue } while ($t -and $t.State -eq 'Running' -and (Get-Date) -lt $end)
+        if (Test-Path -LiteralPath $out) { Get-Content -LiteralPath $out }
+    } catch { "ERROR: $($_.Exception.Message)" }
+    finally { Unregister-ScheduledTask -TaskName $id -Confirm:$false -ErrorAction SilentlyContinue; Remove-Item -LiteralPath $out -Force -ErrorAction SilentlyContinue }
 }
 # BITS jobs of every user that carry a notification command line (bitsadmin output is the same on every Windows
 # version PowerShell 5.1 runs on; Get-BitsTransfer does not show the command).
