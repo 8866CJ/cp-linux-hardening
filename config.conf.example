@@ -80,6 +80,8 @@ SUID_FIX="yes"
 PERSIST_UNIT_FIX="yes"
 # Delete small text files in home directories that list passwords (name says pass/login/cred; 2+ credential lines). A copy is kept in the backup folder.
 CRED_FILES_FIX="yes"
+# Install libpam-pwquality when it is missing (pam-auth-update adds it to common-password); pwquality.conf is set either way.
+PWQUALITY_INSTALL="yes"
 
 # ---- Display manager ----
 # GDM: [security] AllowRoot=false, [xdmcp] Enable=false, root refused in every /etc/pam.d/gdm-* file.

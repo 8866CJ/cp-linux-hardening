@@ -67,6 +67,41 @@ set_pam_opt() { # module-regex label key value
   if (( cur >= $4 )); then ok "$2 has $3=$cur in $CPW"
   else fix "set $3=$4 on $2 in $CPW (was ${cur/#0/unset})" safe_sed "$CPW" pam_sane "$(pam_opt_script "$1" "$3" "$4")"; fi
 }
+# Without libpam-pwquality only pam_unix checks passwords (length, nothing about character classes). It is installed
+# here: its package runs pam-auth-update, which puts pam_pwquality.so into common-password. Option PWQUALITY_INSTALL.
+if command -v apt-get >/dev/null && ! grep -Eq '^[^#]*pam_pwquality\.so' "$CPW" && [[ ${PWQUALITY_INSTALL,,} != no ]]; then
+  pwq_install() { DEBIAN_FRONTEND=noninteractive apt-get install -y -q libpam-pwquality && grep -Eq '^[^#]*pam_pwquality\.so' "$CPW" && pam_sane "$CPW"; }
+  fix "install libpam-pwquality (password quality checks; adds pam_pwquality.so to $CPW through pam-auth-update)" pwq_install
+fi
+# /etc/security/pwquality.conf is read by pam_pwquality and is what scoring checks look at, whether or not the
+# PAM module is in use yet (a planted minlen = 6 / ucredit = 0 there scored on a practice image).
+PWQ=/etc/security/pwquality.conf
+if [[ -f $PWQ ]]; then
+  pwq_get() { awk -F= -v k="$1" '{ sub(/#.*/,"") } { gsub(/[[:space:]]/,"",$1); gsub(/[[:space:]]/,"",$2) } $1==k {v=$2} END{print v}' "$PWQ"; }
+  pwq_set() { # key value: replace an active or commented line, or append
+    backup_file "$PWQ"
+    if grep -Eq "^[[:space:]]*#?[[:space:]]*$1[[:space:]]*=" "$PWQ"; then
+      sed -E -i "0,/^[[:space:]]*#?[[:space:]]*$1[[:space:]]*=.*/s//$1 = $2/" "$PWQ"
+      sed -E -i "1,/^$1 = $2\$/!{/^[[:space:]]*$1[[:space:]]*=/d}" "$PWQ"   # drop later active duplicates
+    else printf '%s = %s\n' "$1" "$2" >>"$PWQ"; fi
+  }
+  cur=$(pwq_get minlen)
+  if [[ $cur =~ ^[0-9]+$ ]] && (( cur >= PASS_MINLEN )); then ok "$PWQ: minlen = $cur"
+  else fix "$PWQ: minlen = $PASS_MINLEN (was ${cur:-unset})" pwq_set minlen "$PASS_MINLEN"; fi
+  if [[ ${PASS_CLASSES,,} != no ]]; then
+    for k in ucredit lcredit dcredit ocredit; do
+      cur=$(pwq_get $k)
+      if [[ $cur =~ ^-[1-9]$ ]]; then ok "$PWQ: $k = $cur"
+      else fix "$PWQ: $k = -1 (was ${cur:-unset}): at least one of that character class" pwq_set $k -1; fi
+    done
+  fi
+  for kv in "dictcheck 1" "usercheck 1" "enforce_for_root 1"; do
+    set -- $kv; cur=$(pwq_get "$1")
+    if [[ $1 == enforce_for_root ]]; then grep -Eq '^[[:space:]]*enforce_for_root' "$PWQ" && { ok "$PWQ: enforce_for_root"; continue; }
+      fix "$PWQ: enforce_for_root" eval "backup_file $PWQ; echo enforce_for_root >>$PWQ"; continue; fi
+    [[ $cur == 0 ]] && fix "$PWQ: $1 = 1 (was 0)" pwq_set "$1" 1
+  done
+fi
 set_pam_opt 'pam_pwquality\.so' pam_pwquality.so minlen "$PASS_MINLEN" \
   || info "pam_pwquality is not in use (libpam-pwquality not installed); length is set on pam_unix.so only"
 set_pam_opt 'pam_unix\.so' pam_unix.so minlen "$PASS_MINLEN" || err "no pam_unix.so line in $CPW"
