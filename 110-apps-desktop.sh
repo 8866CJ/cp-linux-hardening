@@ -114,8 +114,38 @@ if [[ -d /etc/lightdm ]]; then
   elif (( ! guest_off )); then report "LightDM guest session is not switched off (DM_HARDEN=no)"; fi
 fi
 
+section "Screen lock (GNOME and Cinnamon)"
+# A system dconf database with locked keys: the lock wins over each user's own value (a planted lock-enabled=false
+# in a user's database was scored), and dconf/gsettings read as that user then return true. No session bus needed.
+# Option SCREEN_LOCK_FIX.
+SL_KEYS=(/org/gnome/desktop/screensaver/lock-enabled /org/gnome/desktop/screensaver/lock-delay /org/gnome/desktop/session/idle-delay
+         /org/cinnamon/desktop/screensaver/lock-enabled /org/cinnamon/desktop/screensaver/lock-delay)
+screen_lock() {
+  mkdir -p /etc/dconf/profile /etc/dconf/db/local.d/locks || return 1
+  local pf=/etc/dconf/profile/user
+  if [[ ! -f $pf ]]; then printf 'user-db:user\nsystem-db:local\n' >"$pf"
+  elif ! grep -qx 'system-db:local' "$pf"; then backup_file "$pf"; echo 'system-db:local' >>"$pf"; fi
+  printf '%s\n' '[org/gnome/desktop/screensaver]' 'lock-enabled=true' 'lock-delay=uint32 0' '' \
+    '[org/gnome/desktop/session]' 'idle-delay=uint32 300' '' \
+    '[org/cinnamon/desktop/screensaver]' 'lock-enabled=true' 'lock-delay=uint32 0' >/etc/dconf/db/local.d/00-cp-screenlock
+  printf '%s\n' "${SL_KEYS[@]}" >/etc/dconf/db/local.d/locks/00-cp-screenlock
+  dconf update
+}
+if ! command -v dconf >/dev/null; then info "dconf is not installed (no GNOME/Cinnamon desktop) - skipped"
+elif [[ -f /etc/dconf/db/local.d/locks/00-cp-screenlock ]] && grep -qx 'system-db:local' /etc/dconf/profile/user 2>/dev/null &&
+     cmp -s <(printf '%s\n' "${SL_KEYS[@]}") /etc/dconf/db/local.d/locks/00-cp-screenlock; then ok "screen lock is on and locked for every user (system dconf)"
+else
+  for h in /home/*; do
+    u=$(basename "$h"); id "$u" >/dev/null 2>&1 || continue
+    v=$(setpriv --reuid="$(id -u "$u")" --regid="$(id -g "$u")" --init-groups env -i HOME="$h" dconf read /org/gnome/desktop/screensaver/lock-enabled 2>/dev/null)
+    [[ $v == false ]] && report "$u has turned the screen lock off (lock-enabled=false)"
+  done
+  if [[ ${SCREEN_LOCK_FIX,,} == no ]]; then report "screen lock not enforced (SCREEN_LOCK_FIX=no)"
+  else fix "screen lock on for every user: lock-enabled=true, lock-delay 0, idle 5 min, locked in a system dconf db (dconf update)" screen_lock; fi
+fi
+
 CP_CAT="BROWSER"
-section "Firefox (report only)"
+section "Firefox"
 for f in /etc/firefox/policies/policies.json /usr/lib/firefox/distribution/policies.json; do
   [[ -f $f ]] && { report "Firefox policy file exists: $f - read it for odd settings (proxies, disabled updates, homepages)"; sed 's/^/      /' "$f" | head -40 | tee -a "$CP_LOG"; }
   # A policies.json that no package installed (Debian's firefox-esr ships none in /etc/firefox) was planted: moved
@@ -125,6 +155,37 @@ for f in /etc/firefox/policies/policies.json /usr/lib/firefox/distribution/polic
     else backup_file "$f"; fix "remove $f (Firefox policy file from no package; copy in the backup folder)" rm -f -- "$f"; fi
   fi
 done
+# Then a system policy with pop-ups blocked and telemetry off (the FreeBSD toolkit's FIREFOX_POLICY): Firefox and
+# Firefox ESR on Linux read /etc/firefox/policies/policies.json. Merged into a packaged file, written fresh otherwise.
+# A practice image scored "Firefox policy PopupBlocking.Default is true".
+if command -v firefox >/dev/null 2>&1 || command -v firefox-esr >/dev/null 2>&1 || [[ -d /usr/lib/firefox || -d /usr/lib/firefox-esr ]]; then
+  P=/etc/firefox/policies/policies.json
+  WANT_POL='{"DisableTelemetry": true, "DisableFirefoxStudies": true, "PopupBlocking": {"Default": true}, "ExtensionUpdate": true}'
+  ff_policy() {
+    mkdir -p "$(dirname "$P")"
+    if [[ -f $P ]]; then
+      backup_file "$P"
+      python3 -I - "$P" "$WANT_POL" <<'PY'
+import json, sys
+f, want = sys.argv[1], json.loads(sys.argv[2])
+d = json.load(open(f))
+p = d.setdefault("policies", {})
+for k, v in want.items():
+    if isinstance(v, dict):
+        if not isinstance(p.get(k), dict):
+            p[k] = {}
+        p[k].update(v)
+    else:
+        p[k] = v
+json.dump(d, open(f, "w"), indent=2)
+PY
+    else printf '{\n  "policies": %s\n}\n' "$WANT_POL" >"$P" && chmod 644 "$P"; fi
+  }
+  if [[ -f $P ]] && grep -Eq '"PopupBlocking"[^}]*"Default"[[:space:]]*:[[:space:]]*true' "$P" && grep -q '"DisableTelemetry"[[:space:]]*:[[:space:]]*true' "$P"; then
+    ok "$P blocks pop-ups and telemetry"
+  elif [[ ${FIREFOX_POLICY,,} == no ]]; then report "no hardened Firefox policy in $P (FIREFOX_POLICY=no)"
+  else fix "Firefox policy $P: pop-ups blocked, telemetry and studies off ($( [[ -f $P ]] && echo merged || echo new file))" ff_policy; fi
+fi
 report "Firefox settings are per user and are done in the browser: Settings > Privacy & Security (block pop-ups, warn on add-on installs, block dangerous downloads, HTTPS-only). No key has scored these yet."
 snap list firefox >/dev/null 2>&1 && report "Firefox is installed as a snap. The CP17 README required the Mozilla PPA version instead - read the README before changing anything"
 
@@ -356,7 +417,31 @@ if command -v postconf >/dev/null && [[ -f /etc/postfix/main.cf ]]; then
     info "postfix $k = $(postconf -h "$k" 2>/dev/null)"
   done
 fi
-if [[ -f /etc/nginx/nginx.conf ]] && reviewed nginx nginx; then show nginx /etc/nginx/nginx.conf server_tokens "off;"; fi
+if [[ -f /etc/nginx/nginx.conf ]] && reviewed nginx nginx; then
+  show nginx /etc/nginx/nginx.conf server_tokens "off;"
+  # NGINX_HARDEN: server_tokens off (version hidden) and autoindex off (no directory listings) in every config file
+  # nginx loads; checked with nginx -t, every file restored when the test fails, then reloaded. Both were scored.
+  NGX_FILES=(); while IFS= read -r -d '' f; do NGX_FILES+=("$f"); done < <(
+    find /etc/nginx/nginx.conf /etc/nginx/conf.d /etc/nginx/sites-enabled /etc/nginx/sites-available -xdev \( -type f -o -type l \) -print0 2>/dev/null)
+  ngx_harden() {
+    local f bak; bak=$(mktemp -d) || return 1
+    for f in "${NGX_FILES[@]}"; do [[ -f $f ]] && { backup_file "$f"; cp -p --parents "$(readlink -f "$f")" "$bak"; }; done
+    for f in "${NGX_FILES[@]}"; do [[ -f $f ]] && sed -E -i 's/^([[:space:]]*)autoindex[[:space:]]+on[[:space:]]*;/\1autoindex off;/' "$(readlink -f "$f")"; done
+    local m=/etc/nginx/nginx.conf
+    if grep -Eq '^[[:space:]]*server_tokens[[:space:]]' $m; then sed -E -i 's/^([[:space:]]*)server_tokens[[:space:]]+[a-z]+[[:space:]]*;/\1server_tokens off;/' $m
+    elif grep -Eq '^[[:space:]]*#[[:space:]]*server_tokens[[:space:]]+off;' $m; then sed -E -i '0,/^([[:space:]]*)#[[:space:]]*server_tokens[[:space:]]+off;/s//\1server_tokens off;/' $m
+    else sed -E -i '0,/^[[:space:]]*http[[:space:]]*\{/s//&\n\tserver_tokens off;/' $m; fi
+    if nginx -t >/dev/null 2>&1; then rm -rf "$bak"; systemctl reload nginx 2>/dev/null || true; return 0; fi
+    echo "nginx -t failed after the edit - files restored"; cp -a "$bak"/. /; rm -rf "$bak"; return 1
+  }
+  need=0
+  grep -Eq '^[[:space:]]*server_tokens[[:space:]]+off[[:space:]]*;' /etc/nginx/nginx.conf || need=1
+  for f in "${NGX_FILES[@]}"; do grep -Eq '^[[:space:]]*autoindex[[:space:]]+on' "$f" 2>/dev/null && need=1; done
+  if (( !need )); then ok "nginx: server_tokens off, no autoindex on"
+  elif [[ ${NGINX_HARDEN,,} == no ]]; then report "nginx: server_tokens is not off or autoindex is on (NGINX_HARDEN=no)"
+  elif ! command -v nginx >/dev/null; then report "nginx config exists but the nginx binary is missing - not edited"
+  else fix "nginx: server_tokens off; autoindex off (nginx -t checked, reloaded)" ngx_harden; fi
+fi
 if [[ -f /etc/samba/smb.conf ]] && reviewed smbd samba; then
   F=/etc/samba/smb.conf
   report "samba: check these lines by eye - usual hardening: guest ok = no, map to guest = never, restrict anonymous = 2, server min protocol = SMB2   [$F]"

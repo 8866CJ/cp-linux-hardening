@@ -51,6 +51,13 @@ if [[ ${SYSCTL_EXTRA,,} == yes ]]; then
   want net.ipv4.conf.all.accept_source_route 0 "$S"
   want net.ipv6.conf.all.accept_source_route 0 "$S"
   want net.ipv4.conf.all.log_martians 1 "$S"
+  # Kernel-side hardening (CIS / KSPP). Practice images plant the weak value in sysctl.conf, so these are explicit.
+  K="CIS/KSPP kernel hardening; scored on a practice image"
+  want kernel.kptr_restrict 2 "$K" explicit
+  want fs.suid_dumpable 0 "$K" explicit
+  want kernel.dmesg_restrict 1 "$K"
+  want fs.protected_hardlinks 1 "$K"
+  want fs.protected_symlinks 1 "$K"
 else
   skip "extras not applied (SYSCTL_EXTRA is not yes)"
 fi

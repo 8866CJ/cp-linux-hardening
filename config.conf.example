@@ -90,6 +90,21 @@ PERSIST_FIX="yes"
 SYSTEM_SHELL_FIX="yes"
 # Delete world-readable copies of the shadow file (password hashes) outside /etc (a copy is kept in the backup folder).
 SHADOW_COPY_FIX="yes"
+# Delete ufw ALLOW rules for ports no required service or UFW_ALLOW needs (plain port/name rules only).
+UFW_PRUNE="yes"
+# Firefox system policy /etc/firefox/policies/policies.json: pop-ups blocked, telemetry and studies off.
+FIREFOX_POLICY="yes"
+# nginx: server_tokens off and autoindex off in every loaded config file (nginx -t checked, restored on failure).
+NGINX_HARDEN="yes"
+# Screen lock on, lock delay 0, idle 5 min for every user, locked in a system dconf db (GNOME and Cinnamon).
+SCREEN_LOCK_FIX="yes"
+# Delete database dumps and backup archives under the web roots (/var/www, /srv/www, /usr/share/nginx/html).
+WEB_BACKUP_FIX="yes"
+# Move aside authorized_keys files of users (and root) the README does not say use SSH keys (copy kept in the backup).
+SSH_KEYS_FIX="yes"
+# Delete CSV/TSV files in home directories whose header names 2+ personal columns (SSN, card, phone, address ...).
+PII_FILES_FIX="yes"
+SSH_KEYS_KEEP=()                 # users whose authorized_keys the README says to keep
 
 # ---- Display manager ----
 # GDM: [security] AllowRoot=false, [xdmcp] Enable=false, root refused in every /etc/pam.d/gdm-* file.

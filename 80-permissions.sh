@@ -41,7 +41,7 @@ while IFS= read -r -d '' f; do
   if ! is_apply; then would "delete the world-readable copy of the password hashes $f ($(stat -c %A "$f"))"
   elif forensics_gate "delete $f"; then backup_file "$f"; fix "delete the world-readable copy of the password hashes $f (copy in the backup folder, root-only)" rm -f -- "$f"; fi
 done < <(timeout 300 find /etc /home /root /tmp /var/tmp /var/backups /var/cache /var/lib /var/www /srv /opt /usr/local /var/mail /var/spool -xdev \
-          -type f -perm -004 -size -1M ! -path '/var/lib/dpkg/*' ! -path '/var/cache/apt/*' -print0 2>/dev/null)
+          -type f -perm -004 -size -1024k ! -path '/var/lib/dpkg/*' ! -path '/var/cache/apt/*' -print0 2>/dev/null)
 (( nsc )) || ok "no readable copy of the password hashes found"
 
 section "World-writable files in system directories"

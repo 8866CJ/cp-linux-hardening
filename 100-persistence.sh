@@ -222,7 +222,16 @@ for f in /etc/pam.d/*; do
   done < <(grep -E '^[^#]*pam_exec\.so' "$f")
 done
 for f in /root/.ssh/authorized_keys /home/*/.ssh/authorized_keys /home/*/.ssh/authorized_keys2; do
-  [[ -s $f ]] && report "SSH keys allowed in $f: $(grep -cv '^[[:space:]]*\(#\|$\)' "$f") key(s) - does the README mention them?"
+  [[ -s $f ]] || continue
+  nk=$(grep -cv '^[[:space:]]*\(#\|$\)' "$f")
+  ku=$(stat -c %U "$f")
+  report "SSH keys allowed in $f: $nk key(s) - does the README mention them?"
+  (( nk )) || continue
+  # SSH_KEYS_FIX: keys nobody in the README asked for are a backdoor (scored on a practice image). Users listed in
+  # SSH_KEYS_KEEP keep theirs. The file is moved to the backup folder, so a key can be put back.
+  if [[ ${SSH_KEYS_FIX,,} == no ]] || in_list "$ku" "${SSH_KEYS_KEEP[@]}"; then continue; fi
+  if ! is_apply; then would "remove $f ($nk key(s); $ku is not in SSH_KEYS_KEEP)"
+  elif forensics_gate "remove $f"; then backup_file "$f"; fix "remove $f ($nk key(s) the README does not mention; copy in the backup folder)" rm -f -- "$f"; fi
 done
 while IFS= read -r -d '' f; do report "executable file in a temp directory: $f"; done < <(
   find /tmp /var/tmp /dev/shm -xdev -type f -perm /111 -print0 2>/dev/null)

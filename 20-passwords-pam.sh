@@ -133,10 +133,20 @@ else fix "PASS_MIN_DAYS $PASS_MIN_DAYS (was ${cur:-unset})" kv_space_set $LD PAS
 cur=$(kv_space_get $LD PASS_WARN_AGE)
 if [[ $cur =~ ^[0-9]+$ ]] && (( cur >= 7 )); then ok "PASS_WARN_AGE $cur"
 else fix "PASS_WARN_AGE 7 (was ${cur:-unset})" kv_space_set $LD PASS_WARN_AGE 7; fi
+cur=$(kv_space_get $LD ENCRYPT_METHOD)
+case ${cur^^} in SHA512|YESCRYPT) ok "ENCRYPT_METHOD $cur" ;;
+  *) fix "ENCRYPT_METHOD SHA512 (was ${cur:-unset}; new passwords are hashed with it)" kv_space_set $LD ENCRYPT_METHOD SHA512 ;; esac
 
 # ---------- passwords from the config ----------
 section "Passwords listed in SET_PASSWORDS"
-set_pw() { printf '%s:%s\n' "$1" "$2" | chpasswd; }
+# Set by hash (chpasswd -e): the password quality rules this script turns on (usercheck, dictcheck) must not
+# refuse a password the config chose on purpose. Falls back to plain chpasswd without openssl.
+set_pw() {
+  local h
+  if h=$(printf '%s' "$2" | openssl passwd -6 -stdin 2>/dev/null) && [[ $h == \$6\$* ]]; then
+    printf '%s:%s\n' "$1" "$h" | chpasswd -e
+  else printf '%s:%s\n' "$1" "$2" | chpasswd; fi
+}
 if ! have_userlists; then
   (( ${#SET_PASSWORDS[@]} )) && report "user lists are empty in the config - no passwords will be changed"
 else
@@ -146,6 +156,7 @@ else
     if ! is_authorized "$u"; then report "SET_PASSWORDS: $u is not an authorized user - skipped"; continue; fi
     if is_self "$u"; then skip "$u is your own account - the README says its password need not change; not touched"; continue; fi
     (( ${#p} < PASS_MINLEN )) && report "SET_PASSWORDS: the password for $u is shorter than PASS_MINLEN=$PASS_MINLEN"
+    [[ ${p,,} == *"${u,,}"* ]] && report "SET_PASSWORDS: the password for $u contains the user name - pick another (password checks refuse it when users change it)"
     pw_matches "$u" "$p"; rc=$?
     if (( rc == 0 )); then ok "$u already has the configured password"; continue; fi
     backup_file /etc/shadow

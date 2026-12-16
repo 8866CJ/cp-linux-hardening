@@ -39,6 +39,27 @@ for r in "${RULES[@]}"; do
   else fix "ufw allow $r" ufw allow "$r"; fi
 done
 
+# Allow rules nothing in the README needs (a planted VNC 5900 was scored): deleted. Only plain "ufw allow PORT[/proto]"
+# and "ufw allow NAME" rules are touched; rules with from/to addresses are reported. Option UFW_PRUNE.
+if [[ ${UFW_PRUNE,,} != no ]]; then
+  KEEP=("${RULES[@]}")
+  for s in "${REQUIRED_SERVICES[@]}"; do case $s in
+    nginx|apache2|httpd|lighttpd) KEEP+=(80 http 443/tcp 443 https "Nginx HTTP" "Nginx HTTPS" "Nginx Full" Apache "Apache Secure" "Apache Full" WWW "WWW Full") ;;
+    ssh|sshd|openssh-server) KEEP+=(22 ssh OpenSSH) ;;
+    vsftpd|proftpd|pure-ftpd) KEEP+=(21 ftp) ;;
+    samba|smbd) KEEP+=(Samba 139 445) ;;
+  esac; done
+  while read -r line; do
+    r=${line#ufw allow }
+    [[ $r == "$line" ]] && continue
+    case $r in *" from "*|*" to "*|*" in on "*|*" out "*) report "ufw rule with addresses, check it by hand: $line"; continue ;; esac
+    in_list "$r" "${KEEP[@]}" && continue
+    in_list "${r%/tcp}" "${KEEP[@]}" && continue
+    in_list "$r/tcp" "${KEEP[@]}" && continue
+    fix "ufw delete allow $r (not needed by the README / config)" ufw --force delete allow $r
+  done < <(ufw show added 2>/dev/null | grep '^ufw allow ')
+fi
+
 section "Firewall state"
 if ufw status | grep -q '^Status: active'; then ok "ufw is active"
 else fix "ufw enable" ufw --force enable; fi
