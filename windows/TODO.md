@@ -48,4 +48,8 @@ Test each item on a Bluefire practice image once Bluefire can plant it (see Blue
       port-only firewall rules, root certificates, proxy, Firefox prefs, event log sizes, legal notice, Store games,
       DC admins / users, DNS zones. Unit-tested (Fix gate, Firefox prefs); none run on a practice image yet.
 - [ ] Bluefire: plant some of these so they can be tested end to end (Winlogon, portproxy, proxy, privileged group).
+- [ ] The extras added later (NetshHelpers, AppCertDlls, UnquotedPaths, ServicePerms, ForcedExtensions, OfficeMacros,
+      BitsJobs, DefaultProfile, ComTasks, MozillaPrefs, LibreOfficeMacros, PolicyFile on domain policies, DcDirectory
+      Kerberoast / AdminSDHolder / DCSync) have been run on no practice image; `tests\Test-AuditPreview.ps1` only checks
+      that they are registered and that the Fix gate holds.
 - [x] Forensics auto-answers: rot13 (only when the question names it), URL-encoded text, file owner.

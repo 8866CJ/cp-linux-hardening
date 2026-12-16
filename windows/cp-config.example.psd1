@@ -76,8 +76,9 @@
     #   DcUsers          domain controller: DISABLE enabled domain users not in the README
     #   DnsZones         DNS server: no zone transfers, secure updates on AD zones
     #   ExploitProtection  system-wide DEP / ASLR / Control Flow Guard switched off, or boot DEP not on for all programs
-    #   PolicyFile       local Group Policy files (Registry.pol, computer AND user) that turn Defender / Windows Update off or weaken a
-    #                    security setting (AlwaysInstallElevated, WinRM unencrypted/Basic, NLA, UAC, attachment zone info, SmartScreen, firewall)
+    #   PolicyFile       Group Policy files (Registry.pol: local computer AND user, on a domain controller every domain policy too) that turn
+    #                    Defender / Windows Update off or weaken a security setting (AlwaysInstallElevated, WinRM unencrypted/Basic, NLA,
+    #                    UAC, LocalAccountTokenFilterPolicy, attachment zone info, SmartScreen, firewall)
     #   LsaPackages      LSA Notification / Security / Authentication packages that are not Microsoft files (password stealers)
     #   NetshHelpers     netsh helper DLLs that are not signed Microsoft files in System32 (DLL quarantined)
     #   AppCertDlls      AppCertDlls entries (loaded into every process that starts another; DLLs quarantined)
@@ -86,11 +87,13 @@
     #   ForcedExtensions remove Chrome / Edge / Brave policies that force-install extensions
     #   OfficeMacros     Office: macros disabled with notification, macros in internet files blocked (policy and per-user)
     #   BitsJobs         BITS jobs (any user) that run a command when they finish or fail (script quarantined)
-    #   DcDirectory also removes service principal names from user accounts (Kerberoasting) and user entries on AdminSDHolder
-    #   ChromeSettings   Chrome profiles with ad topics / ad measurement / unsafe privacy settings (written to the profile and as policy)
+    #   ChromeSettings  Chrome profiles with ad topics / ad measurement / unsafe privacy settings (written to the profile and as policy)
     #   PowerSettings    no password on wake, Automatic Maintenance disabled
-    #   DcDirectory      domain controller: anyone may join computers, anonymous LDAP, delegation, accounts without Kerberos pre-auth
-    #   DefaultProfile   Default user profile hive (copied into every new account): Run entries (program quarantined), SaveZoneInformation = 1,
+    #   DcDirectory      domain controller: anyone may join computers, anonymous LDAP, Everyone in Pre-Windows 2000 access, delegation,
+    #                    accounts without Kerberos pre-auth, users with SPNs (Kerberoasting), user entries on AdminSDHolder,
+    #                    users holding directory-replication rights (DCSync)
+    #   DefaultProfile   Default user profile hive (copied into every new account) and the logon screen's profile (HKEY_USERS\.DEFAULT):
+    #                    Run entries and screen savers outside Windows (program quarantined), SaveZoneInformation = 1,
     #                    AlwaysInstallElevated, per-user Shell, DisableTaskMgr, LowRiskFileTypes with programs
     #   ComTasks         scheduled tasks (hidden ones too) whose COM handler DLL is outside Windows / Program Files (task, class and DLL removed)
     #   MozillaPrefs     Firefox / Thunderbird pref files that weaken security (mozilla.cfg, defaults\pref, Thunderbird profiles): TLS minimum,

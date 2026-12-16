@@ -3,3 +3,17 @@
 # answer keys are AFA/CyberPatriot documents - not redistributed here
 *.pdf
 *.tar.gz
+# secrets, answers and per-image files: never commit
+/freebsd/config.conf
+/windows/cp-config.psd1
+/windows/configs/bf-*
+*.pyc
+__pycache__/
+rounds/
+lab/rounds/
+results.ndjson
+coach-keys/
+practice-vms.json
+pve.json
+*.log
+.tokenwise/

@@ -1,10 +1,10 @@
 # CyberPatriot Windows scripts
 
-For Windows 10/11 and Windows Server 2016+. Native PowerShell 5.1, nothing to install.
+For Windows 10/11 and Windows Server 2016+ (tested on Windows 11 and Server 2022 images; the scripts do not check the version). Native PowerShell 5.1, nothing to install.
 
 These are a teammate's scripts (`CyberPatriot-Toolkit.ps1` and two per-round scripts), reworked so they are driven by a README config the same way the Linux scripts are, with fixes for everything the Round 2 Windows 11 and Server 2022 runs missed.
 
-**Test status:** blind end-to-end rounds on Bluefire practice images, 2026-12-08: Windows 11 Pro `windows11-tax-hard` 209/209 Windows Server 2022 `winserver2022-files-hard` 218/218 and `winserver2022-web-hard` 212/212 (the IIS/FTP fixes from that round are in), no penalties caused by the run, all forensics questions answered (the decode and hash questions worked out by the run itself). The main run takes about 4 minutes; every step and section over a few seconds logs its time as a `[t]` line in the run log. `tests\Test-AuditPreview.ps1` checks the audit preview and the forensics answer writer without admin rights.
+**Test status:** blind end-to-end rounds on Bluefire practice images, 2026-12-08: Windows 11 Pro `windows11-tax-hard` 209/209 Windows Server 2022 `winserver2022-files-hard` 218/218 and `winserver2022-web-hard` 212/212 (the IIS/FTP fixes from that round are in), no penalties caused by the run, all forensics questions answered (the decode and hash questions worked out by the run itself). The main run takes about 4 minutes; every step and section over a few seconds logs its time as a `[t]` line in the run log. `tests\Test-AuditPreview.ps1` checks the audit preview, the extras, the forensics answer writer and the domain controller helpers without admin rights. Run it with Windows PowerShell 5.1 (`powershell.exe -NoProfile -File windows\tests\Test-AuditPreview.ps1`): PowerShell 7 has no RIPEMD-160 in `Get-FileHash`, so its RIPEMD-160 check fails there.
 
 ## Files
 
@@ -12,13 +12,35 @@ These are a teammate's scripts (`CyberPatriot-Toolkit.ps1` and two per-round scr
 |---|---|
 | `CP-Run.ps1` | Automatic run driven by the config. Replaces the per-round scripts. |
 | `CyberPatriot-Toolkit.ps1` | All the functions, plus an interactive menu when run on its own. |
+| `CP-Extras.ps1` | The opt-in extra findings (see below). Loaded by `CP-Run.ps1` and `Forensics-Report.ps1`. |
+| `CP-Domain.ps1` | Domain controller versions of the user, policy and rights steps. Loaded by `CP-Run.ps1`. |
+| `Forensics-Report.ps1` | Read-only evidence report for the Forensics Questions. |
+| `Full-Audit.ps1` | Read-only full audit with prioritized flags. |
+| `Hunt.ps1` | Read-only whole-drive sweep for planted files. |
 | `cp-config.example.psd1` | Template. Copy to `cp-config.psd1` and fill in from the README. |
-| `configs/` | Filled-in examples for the two CP19 Round 2 images. |
+| `CONFIG-FROM-README.md` | How to turn a README and the forensics report into a config (for a person or an AI agent). |
+| `configs/` | Three filled-in examples: the two CP19 Round 2 images and one Windows Server 2022 practice server (`server.psd1`). |
+| `tests/Test-AuditPreview.ps1` | Offline checks of the audit preview, extras, forensics answers and domain controller helpers. |
+
+## Command line
+
+All scripts are for Windows PowerShell 5.1 (`powershell -ExecutionPolicy Bypass -File ...`). `CP-Run.ps1` and `CyberPatriot-Toolkit.ps1` relaunch themselves elevated (UAC prompt) when started without admin rights; the read-only scripts below do not, so start them from an admin PowerShell.
+
+| Script | Switches | Output |
+|---|---|---|
+| `CP-Run.ps1` | `-Config <file>` (default `cp-config.psd1` beside the script), `-Audit` (read-only preview), `-ForensicsDone` (same as `ForensicsDone = $true` in the config), `-Verify` (read-only re-check of what the last run set). With no switch at all it shows a menu: pick the config, then audit, forensics report, answers only, everything, or everything without removals. | Run log `cp-log-<date>-<time>-<pid>.txt` beside the scripts, `CP-Errors-<HHmmss>.txt` on the Desktop, `cp-desired.json` beside the scripts (read by `-Verify`), `C:\cp-quarantine` for removed files. A bad config, or `Admins` that leaves you out, stops the run with exit code 1 before anything changes. |
+| `Forensics-Report.ps1` | `-QuestionDir` (default: the Desktop, where the `Forensics Question*.txt` files are), `-SearchRoots` (default: every fixed drive) | `Forensics-Report-<HHmmss>.txt` on the Desktop, opened in Notepad |
+| `Full-Audit.ps1` | none | `Full-Audit-<HHmmss>.txt` on the Desktop, opened in Notepad; `!!` lines are findings, repeated as prioritized FLAGS at the end |
+| `Hunt.ps1` | `-From`, `-To` (default: two hours after Windows was installed until a minute before this boot) | `Hunt-<HHmmss>.txt` on the Desktop, opened in Notepad |
+
+The run never removes the scoring engine: Defender exclusions, files, services, tasks and processes whose name or path contains `CyberPatriot` (such as the `C:\CyberPatriot` exclusion), `CCSClient` or `Bluefire` are kept.
+
+Besides the system summary (users, groups, shares, tasks, autoruns, WMI, IFEO, LSA packages, Defender exclusions, extra findings, installed programs, services, listeners, recent files), Forensics-Report opens the evidence each question points at: hashes and decodes, folders and shares a question names (every file inside, `.gz`/`.zip` contents with the public IP addresses in them, certificate subjects), every account's PowerShell history with the hosts its URLs name, Application and System events a question names by ID or source, registry keys a question names, and, on a domain controller, the domain users, privileged groups, policy templates and DNS zones. A credential scan answers "which account did the spray guess".
 
 ## Fast round (two pastes)
 
 1. On the image, in an admin PowerShell: download this branch as a zip, expand it on the Desktop, and run `Forensics-Report.ps1` from the `windows` folder.
-2. Build `cp-config.psd1` from the README and the report (the `cp-config-windows` Claude skill does this), with the forensics answers in `ForensicsAnswers` and `ForensicsDone = $true`.
+2. Build `cp-config.psd1` from the README and the report (follow `CONFIG-FROM-README.md`), with the forensics answers in `ForensicsAnswers` and `ForensicsDone = $true`.
 3. One paste writes the config and runs everything:
    ```powershell
    [IO.File]::WriteAllBytes("$PWD\cp-config.psd1",[Convert]::FromBase64String('<base64 of the config>')); powershell -ExecutionPolicy Bypass -File .\CP-Run.ps1 -ForensicsDone
@@ -29,7 +51,43 @@ About 11 minutes from README to full score on the practice images. `-Audit` (bel
 
 ## Extra findings (opt-in fixes)
 
-`CP-Extras.ps1` checks 22 more things a CyberPatriot image can plant: privileged groups, Winlogon/AppInit/SilentProcessExit hijacks, netsh portproxy, PowerShell profiles, port-only firewall rules, rogue root certificates, proxy settings, Firefox prefs, event log sizes, legal notice, Store games, domain controller admins/users, DNS zone transfers, exploit protection switched off, a local Group Policy file that turns Defender or Windows Update off, rogue LSA packages (password filters), Chrome ad and privacy settings, power settings, and domain controller directory settings. Forensics-Report's system summary and `-Audit` always show what it finds; the run fixes one only when its name is in the config's `Fix` list (see `cp-config.example.psd1`). Anything found but not in `Fix` is listed in the error report.
+`CP-Extras.ps1` checks 34 more things a CyberPatriot image can plant. Forensics-Report's system summary and `-Audit` always show what it finds; the run fixes one only when its name is in the config's `Fix` list (see `cp-config.example.psd1`). Anything found but not in `Fix` is listed in the error report. An unknown name in `Fix` is warned about.
+
+| Name | What it finds (and what the fix does) |
+|---|---|
+| `PrivGroups` | Members of Backup Operators, Power Users, Remote Management Users and similar (fix keeps only what the config's `Groups` lists) |
+| `PasswordRequired` | Enabled accounts flagged "password not required" |
+| `Winlogon` | Userinit / Shell hijack |
+| `AppInit` | AppInit_DLLs, or AppInit loading switched on (DLLs quarantined, signed DLLs required) |
+| `SilentExit` | SilentProcessExit monitors and the IFEO GlobalFlag 0x200 flag |
+| `PortProxy` | netsh portproxy forwards |
+| `PsProfile` | PowerShell profile scripts (quarantined) |
+| `PortRules` | Inbound allow rules that open a port for no program |
+| `RootCerts` | Root certificates from no known public CA (removes only thumbprints in `RemoveRootCerts`) |
+| `Proxy` | System, per-user and WinHTTP proxy settings |
+| `Firefox` | Unsafe settings in Firefox profiles (safe browsing, pop-ups, add-on installs, updates, HTTPS-only) |
+| `EventLogs` | Event logs smaller than 32 MB (Application/System) or 192 MB (Security) |
+| `LegalNotice` | No logon legal notice (text from `LegalNoticeText`) |
+| `StoreGames` | Store (AppX) games for any user (never `RequiredApps`) |
+| `DcAdmins`, `DcUsers` | Domain controller: Domain/Enterprise/Schema Admins not in the README; enabled domain users not in the README (disabled, never deleted) |
+| `DnsZones` | DNS zone transfers allowed, or AD zones taking non-secure updates |
+| `ExploitProtection` | DEP / ASLR / Control Flow Guard switched off system-wide, or boot DEP not on for all programs |
+| `PolicyFile` | Group Policy `Registry.pol` files (local computer and user; on a domain controller every domain policy) that turn Defender or Windows Update off, add Defender exclusions, or weaken a setting (AlwaysInstallElevated, WinRM Basic/unencrypted, NLA, UAC, token filter, attachment zone info, SmartScreen, firewall). Entries are removed and the setting gets its safe value; a cleaned domain policy gets its version raised |
+| `LsaPackages` | LSA Notification / Security / Authentication packages that are not Microsoft files (password filters) |
+| `NetshHelpers` | netsh helper DLLs that are not signed Microsoft files in System32 (DLL quarantined) |
+| `AppCertDlls` | AppCertDlls entries (DLLs quarantined) |
+| `UnquotedPaths` | Service program paths with spaces and no quotes (fix quotes them) |
+| `ServicePerms` | Services that Everyone, Authenticated Users or Users may reconfigure, re-own or change the permissions of (fix rewrites the service ACL) |
+| `ForcedExtensions` | Chrome / Edge / Brave policies that force-install extensions |
+| `OfficeMacros` | Office macros enabled without a prompt, or allowed in internet files (policy and per-user) |
+| `BitsJobs` | BITS jobs of any user that run a command when they finish or fail (cancelled, as SYSTEM when needed, and checked to be gone; the script is quarantined) |
+| `ChromeSettings` | Chrome profiles with ad topics, ad measurement or unsafe privacy settings (written to each profile and as policy) |
+| `PowerSettings` | No password on wake, Automatic Maintenance disabled |
+| `DcDirectory` | Domain controller: anyone may join computers, anonymous LDAP, Everyone in Pre-Windows 2000 access, delegation, accounts without Kerberos pre-authentication, users with service principal names (Kerberoasting), user entries on AdminSDHolder, users with directory-replication rights (DCSync) |
+| `DefaultProfile` | The Default user profile (`C:\Users\Default\NTUSER.DAT`, copied into every new account) and the logon screen's profile (`HKEY_USERS\.DEFAULT`): Run entries, screen savers outside Windows, weakened settings |
+| `ComTasks` | Scheduled tasks (hidden ones too) whose COM handler DLL is outside Windows and Program Files (task, class and DLL removed) |
+| `MozillaPrefs` | Firefox / Thunderbird pref files (`mozilla.cfg`, `defaults\pref`, Thunderbird profiles) that weaken TLS, safe browsing, add-on signatures, remote content or scam detection |
+| `LibreOfficeMacros` | LibreOffice macro security Low or Medium for a user (set to Very high) |
 
 ## Run order
 
@@ -68,7 +126,19 @@ cd $HOME\Desktop; [Net.ServicePointManager]::SecurityProtocol = 'Tls12'; iwr htt
 | "Create a group X and add a, b" | `Groups = @{ 'X' = @('a', 'b') }` |
 | A folder that must stay shared | `Shares = @( @{ Name = 'Handbook'; Path = 'C:\Shares\Handbook' } )` |
 | Business files that must not be removed | `KeepPaths = @('D:\Projects')` |
+| Nothing is shared from this machine | `FileSharing = 'off'` (stops the Server service; `'leave'` otherwise) |
+| Remote Desktop required / not needed | `RemoteDesktop = 'required'` / `'off'` (`'leave'` when the README is silent) |
+| A README account's password is given ("maren - password: ...") | `KeepPasswords = @('maren')` - names only; everyone else gets a new password |
+| "Must choose a new password at next logon" | `ChangeAtLogon = @('name')` |
+| Guest account must stay enabled | `KeepGuest = $true` |
+| The README asks for a specific password length, age or lockout | `PasswordPolicy = @{ MinimumPasswordLength = 10 }` (keys are listed in the example config) |
+| Software the README does not allow, or a program the run cannot judge | `RemoveSoftware = @('part of name')`, `RemoveFiles = @('C:\full\path')` |
+| Forensics answers worked out from the report | `ForensicsAnswers = @{ 1 = '...'; 3 = @('a', 'b') }` |
+| Findings from the report's "Extra findings" lines | `Fix = @('Winlogon', ...)` (names are in the table above), `RemoveRootCerts`, `LegalNoticeText` |
+| A step the README forbids | `SkipSteps = @('Network adapters')` (wildcards on the step names the run prints) |
 | "Do not install feature updates" | leave `InstallWindowsUpdates = $false`, or `$true` for security updates only |
+
+More of the mapping, and what to leave out of `ForensicsAnswers`, is in `CONFIG-FROM-README.md`.
 
 The run refuses to start if `Admins` is empty, if your own account is not in `Admins`, or if the config would remove half or more of the accounts on the machine.
 
@@ -122,9 +192,48 @@ On a domain controller (`CP-Domain.ps1`, loaded by `CP-Run.ps1`) the same config
 - **User rights and the audit policy** are written to the Default Domain Controllers Policy and applied. That policy re-applies its own values at every refresh, so a local change does not last. The original template is kept in `C:\cp-quarantine` as `GPO-…-GptTmpl.inf.before-cp`: it shows what was planted.
 - **Network components are left alone.** File and Printer Sharing, Client for Microsoft Networks, IPv6, DNS registration and NetBIOS stay as they are (SYSVOL and NETLOGON need them), and bindings an earlier run removed are put back. The final check confirms port 445, SYSVOL and Active Directory answer.
 
+- **Group Policy files and directory settings** (opt-in extras `PolicyFile` and `DcDirectory`): the `Registry.pol` of every domain policy in SYSVOL is checked and cleaned like the local ones, and users with directory-replication rights (DCSync), service principal names (Kerberoasting) or entries on AdminSDHolder are reported and fixed.
+
 Directory writes that need Domain or Enterprise Admins (a GPO's version number, `dsHeuristics`) run as SYSTEM through a one-off scheduled task, so the run works from an account that is only in the built-in Administrators group.
 
 ## Real CyberPatriot forensics files
 
 A real question file starts with an instructions block that shows an example question with its own `ANSWER:` lines (one of them blank), then a line of `=====`, then the scored question. Only the part below that line is read, filled in or counted as unanswered.
 
+`CP-Extras.ps1` checks 34 more things a CyberPatriot image can plant. Forensics-Report's system summary and `-Audit` always show what it finds; the run fixes one only when its name is in the config's `Fix` list (see `cp-config.example.psd1`). Anything found but not in `Fix` is listed in the error report. An unknown name in `Fix` is warned about.
+
+| Name | What it finds (and what the fix does) |
+|---|---|
+| `PrivGroups` | Members of Backup Operators, Power Users, Remote Management Users and similar (fix keeps only what the config's `Groups` lists) |
+| `PasswordRequired` | Enabled accounts flagged "password not required" |
+| `Winlogon` | Userinit / Shell hijack |
+| `AppInit` | AppInit_DLLs, or AppInit loading switched on (DLLs quarantined, signed DLLs required) |
+| `SilentExit` | SilentProcessExit monitors and the IFEO GlobalFlag 0x200 flag |
+| `PortProxy` | netsh portproxy forwards |
+| `PsProfile` | PowerShell profile scripts (quarantined) |
+| `PortRules` | Inbound allow rules that open a port for no program |
+| `RootCerts` | Root certificates from no known public CA (removes only thumbprints in `RemoveRootCerts`) |
+| `Proxy` | System, per-user and WinHTTP proxy settings |
+| `Firefox` | Unsafe settings in Firefox profiles (safe browsing, pop-ups, add-on installs, updates, HTTPS-only) |
+| `EventLogs` | Event logs smaller than 32 MB (Application/System) or 192 MB (Security) |
+| `LegalNotice` | No logon legal notice (text from `LegalNoticeText`) |
+| `StoreGames` | Store (AppX) games for any user (never `RequiredApps`) |
+| `DcAdmins`, `DcUsers` | Domain controller: Domain/Enterprise/Schema Admins not in the README; enabled domain users not in the README (disabled, never deleted) |
+| `DnsZones` | DNS zone transfers allowed, or AD zones taking non-secure updates |
+| `ExploitProtection` | DEP / ASLR / Control Flow Guard switched off system-wide, or boot DEP not on for all programs |
+| `PolicyFile` | Group Policy `Registry.pol` files (local computer and user; on a domain controller every domain policy) that turn Defender or Windows Update off, add Defender exclusions, or weaken a setting (AlwaysInstallElevated, WinRM Basic/unencrypted, NLA, UAC, token filter, attachment zone info, SmartScreen, firewall). Entries are removed and the setting gets its safe value; a cleaned domain policy gets its version raised |
+| `LsaPackages` | LSA Notification / Security / Authentication packages that are not Microsoft files (password filters) |
+| `NetshHelpers` | netsh helper DLLs that are not signed Microsoft files in System32 (DLL quarantined) |
+| `AppCertDlls` | AppCertDlls entries (DLLs quarantined) |
+| `UnquotedPaths` | Service program paths with spaces and no quotes (fix quotes them) |
+| `ServicePerms` | Services that Everyone, Authenticated Users or Users may reconfigure, re-own or change the permissions of (fix rewrites the service ACL) |
+| `ForcedExtensions` | Chrome / Edge / Brave policies that force-install extensions |
+| `OfficeMacros` | Office macros enabled without a prompt, or allowed in internet files (policy and per-user) |
+| `BitsJobs` | BITS jobs of any user that run a command when they finish or fail (cancelled, as SYSTEM when needed, and checked to be gone; the script is quarantined) |
+| `ChromeSettings` | Chrome profiles with ad topics, ad measurement or unsafe privacy settings (written to each profile and as policy) |
+| `PowerSettings` | No password on wake, Automatic Maintenance disabled |
+| `DcDirectory` | Domain controller: anyone may join computers, anonymous LDAP, Everyone in Pre-Windows 2000 access, delegation, accounts without Kerberos pre-authentication, users with service principal names (Kerberoasting), user entries on AdminSDHolder, users with directory-replication rights (DCSync) |
+| `DefaultProfile` | The Default user profile (`C:\Users\Default\NTUSER.DAT`, copied into every new account) and the logon screen's profile (`HKEY_USERS\.DEFAULT`): Run entries, screen savers outside Windows, weakened settings |
+| `ComTasks` | Scheduled tasks (hidden ones too) whose COM handler DLL is outside Windows and Program Files (task, class and DLL removed) |
+| `MozillaPrefs` | Firefox / Thunderbird pref files (`mozilla.cfg`, `defaults\pref`, Thunderbird profiles) that weaken TLS, safe browsing, add-on signatures, remote content or scam detection |
+| `LibreOfficeMacros` | LibreOffice macro security Low or Medium for a user (set to Very high) |
