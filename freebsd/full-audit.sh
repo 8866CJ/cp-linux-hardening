@@ -302,7 +302,14 @@ while IFS=$'\t' read -r t n v o a c; do
   line "$(fdate "$t")  $n-$v  $o  $( ((a)) && echo auto || echo manual)  $c"
   is_protected_pkg "$n" && continue
   late=0; (( t > SETUP_END + 3600 )) && late=1
-  if [[ $o =~ $BADORIG || $n =~ $BADPKG ]] || grep -Eqi "$BADDESC" <<<"$c"; then flag 1 "prohibited-looking package $n-$v ($o): $c$( ((late)) && echo ' [installed after setup]')"
+  # security/ holds libraries every desktop pulls in (gnutls, gnupg, nss, p11-kit ...): it and a description match only
+  # count for a package installed by hand or after setup; an automatic dependency counts only by a tool's name.
+  bad=0
+  if [[ $n =~ ^(sudo|doas|ca_root_nss|openssh-portable|gnupg|pinentry(-[a-z0-9]+)?|clamav|keepassxc|py[0-9]+-certifi)$ ]]; then bad=0
+  elif [[ $n =~ $BADPKG || $o =~ ^(games|net-p2p|net-im|irc)/ ]]; then bad=1
+  elif (( !a || late )) && { [[ $o =~ $BADORIG ]] || grep -Eqi "$BADDESC" <<<"$c"; }; then bad=1
+  elif [[ $o == base/* ]] && grep -Eqi "$BADDESC" <<<"$c"; then bad=1; fi
+  if (( bad )); then flag 1 "prohibited-looking package $n-$v ($o): $c$( ((late)) && echo ' [installed after setup]')"
   elif (( late && ! a )); then flag 2 "installed by hand after setup ($(fdate "$t")): $n-$v ($o) - $c"
   elif (( late )); then flag 3 "dependency installed after setup: $n-$v ($o)"; fi
 done <"$TMPD/pkgs"
