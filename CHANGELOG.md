@@ -4,15 +4,16 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 
-Open PR #11 (https://github.com/IRIT-able/cp-linux-hardening/pull/11, base windows). Both commits are in this tree but not yet in `windows`.
-
-- Windows (pending, PR #11): domain Group Policy files, DCSync rights, the logon screen's profile, silent uninstallers run one at a time, and shares named in forensics questions. Touches CP-Run, CP-Extras and Forensics-Report. `0617df6`
-- Windows (pending, PR #11): Group Policy files, Default profile, COM-handler tasks, Mozilla and LibreOffice prefs, and more forensics evidence. Touches CP-Run, CP-Extras and Forensics-Report. `9fb3e3e`
+Nothing pending on `windows`. The docs PR (AGENTS.md, this change log) is open.
 
 ## History
 
 ### 2026-12-16
 
+PR #11 merged into `windows`.
+
+- Windows: domain Group Policy files, DCSync rights, the logon screen's profile, silent uninstallers run one at a time, and shares named in forensics questions. Touches CP-Run, CP-Extras and Forensics-Report. `0617df6`
+- Windows: Group Policy files, Default profile, COM-handler tasks, Mozilla and LibreOffice prefs, and more forensics evidence. Touches CP-Run, CP-Extras and Forensics-Report. `9fb3e3e`
 - Docs (pending, docs PR): added AGENTS.md, CLAUDE.md pointer and this change log; the README-to-config procedures moved out of the Claude skills into normal docs (`docs/config-from-readme-linux.md`, `windows/CONFIG-FROM-README.md`); README, catalog and coverage fixed against the scripts. Windows README and example config comments corrected against the scripts; `Test-AuditPreview.ps1` documented as a Windows PowerShell 5.1 test.
 
 PRs #6 and #9 merged.
