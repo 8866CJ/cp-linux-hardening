@@ -139,10 +139,15 @@ function Invoke-DomainUserAudit($admins, $users) {
         if ($u.PasswordNeverExpires -and $n -ne $env:USERNAME) { $bad += 'PasswordNeverExpires' }
         if (-not $bad) { continue }
         try {
-            Set-ADUser $u -PasswordNotRequired $false -AllowReversiblePasswordEncryption $false -CannotChangePassword $false -ErrorAction Stop
-            if ($n -ne $env:USERNAME) { Set-ADUser $u -PasswordNeverExpires $false -ErrorAction Stop }
-            Set-ADAccountControl $u -DoesNotRequirePreAuth $false -UseDESKeyOnly $false -TrustedForDelegation $false -ErrorAction Stop
-            Ok "Fixed account flags on $n ($($bad -join ', '))"
+            # One write by DN: passing the $u read above to a second cmdlet wrote its stale userAccountControl back,
+            # so "password never expires" and "reversible encryption" were set again after being cleared.
+            $flags = @{ PasswordNotRequired = $false; AllowReversiblePasswordEncryption = $false; CannotChangePassword = $false
+                        DoesNotRequirePreAuth = $false; UseDESKeyOnly = $false; TrustedForDelegation = $false }
+            if ($n -ne $env:USERNAME) { $flags.PasswordNeverExpires = $false }
+            Set-ADAccountControl -Identity $u.DistinguishedName @flags -ErrorAction Stop
+            $v = Get-ADUser $u.DistinguishedName -Properties PasswordNeverExpires, PasswordNotRequired, DoesNotRequirePreAuth, AllowReversiblePasswordEncryption, UseDESKeyOnly, TrustedForDelegation, CannotChangePassword
+            $left = @($flags.Keys | Where-Object { $v.$_ })
+            if ($left) { Warn "Account flags on ${n} still set after the change: $($left -join ', ')" } else { Ok "Fixed account flags on $n ($($bad -join ', '))" }
         } catch { Warn "Account flags on ${n}: $($_.Exception.Message)" }
     }
     if (Ask 'Set a secure password on all authorized users except you?' ($Cfg.ResetPasswords -ne $false)) {
