@@ -31,7 +31,7 @@ REQUIRED_SERVICES=(); REQUIRED_PACKAGES=(); INSTALL_PACKAGES=()
 DISABLE_SERVICES=(); REMOVE_PACKAGES=()
 GROUPS_CREATE=(); GROUP_ADD=(); NEW_USERS=(); SET_PASSWORDS=(); FORCE_PW_CHANGE=()
 MEDIA_KEEP_PATHS=(/srv /var/www)
-SSH_KEYS_KEEP=()
+SSH_KEYS_KEEP=(); SAMBA_GUEST_SHARES=()
 UFW_ALLOW=()
 FORENSICS_DONE="no"
 PASS_MINLEN=12; PASS_MAX_DAYS=90; PASS_MIN_DAYS=2; PASS_REMEMBER=5
@@ -39,7 +39,7 @@ ENABLE_LOCKOUT="ask"
 SYSCTL_EXTRA="yes"; ALLOW_IP_FORWARD="no"; SYSCTL_PER_INTERFACE="yes"; PASS_CLASSES="yes"
 FTP_MODE=""; FTP_ROOT="/srv/ftp"; FTP_ANON_ROOT="/var/ftp"
 APACHE_HARDEN="yes"; POSTFIX_MYNETWORKS=""; PURGE_GAMES_SECTION="yes"; DM_HARDEN="yes"; ADMIN_ONLY_GROUPS=(adm lpadmin)
-CHROMIUM_PROFILE_HARDEN="yes"; CHROMIUM_CLOSE="yes"; SUDOERS_FIX="yes"; SUID_FIX="yes"; PERSIST_UNIT_FIX="yes"; CRED_FILES_FIX="yes"; PWQUALITY_INSTALL="yes"; PERSIST_FIX="yes"; SYSTEM_SHELL_FIX="yes"; SHADOW_COPY_FIX="yes"; UFW_PRUNE="yes"; FIREFOX_POLICY="yes"; NGINX_HARDEN="yes"; SCREEN_LOCK_FIX="yes"; WEB_BACKUP_FIX="yes"; SSH_KEYS_FIX="yes"; PII_FILES_FIX="yes"; SSH_EXTRA="yes"; SSH_ROOT_LOGIN="no"; PAM_PERMIT_FIX="yes"; HOOK_FIX="yes"; UMASK_FIX="yes"; MOZ_CFG_FIX="yes"; TROJAN_FIX="yes"
+CHROMIUM_PROFILE_HARDEN="yes"; CHROMIUM_CLOSE="yes"; SUDOERS_FIX="yes"; SUID_FIX="yes"; PERSIST_UNIT_FIX="yes"; CRED_FILES_FIX="yes"; PWQUALITY_INSTALL="yes"; PERSIST_FIX="yes"; SYSTEM_SHELL_FIX="yes"; SHADOW_COPY_FIX="yes"; UFW_PRUNE="yes"; FIREFOX_POLICY="yes"; NGINX_HARDEN="yes"; SCREEN_LOCK_FIX="yes"; WEB_BACKUP_FIX="yes"; SSH_KEYS_FIX="yes"; PII_FILES_FIX="yes"; SSH_EXTRA="yes"; SSH_ROOT_LOGIN="no"; PAM_PERMIT_FIX="yes"; HOOK_FIX="yes"; UMASK_FIX="yes"; MOZ_CFG_FIX="yes"; TROJAN_FIX="yes"; SAMBA_FIX="yes"; LIBREOFFICE_FIX="yes"
 REMOVE_FILES=()
 
 # ---------- logging ----------
@@ -148,7 +148,19 @@ load_config() {
   for n in "${AUTHORIZED_ADMINS[@]}" "${AUTHORIZED_USERS[@]}"; do
     valid_name "$n" || { err "config: '$n' is not a valid user name (lower case, no spaces, no '(you)')"; exit 1; }
   done
+  # A package both to install and to remove: the remove list is the README decision (an INSTALL_PACKAGES line left
+  # over from the example kept a prohibited remote-desktop server and refused its removal). Install loses, loudly.
+  local p r keep=()
+  for p in "${INSTALL_PACKAGES[@]}"; do
+    for r in "${REMOVE_PACKAGES[@]}"; do [[ $p == "$r" ]] && { warn_once "config: $p is in INSTALL_PACKAGES and REMOVE_PACKAGES - it will be removed, not installed; fix config.conf"; continue 2; }; done
+    keep+=("$p")
+  done
+  INSTALL_PACKAGES=("${keep[@]}")
+  for p in "${REQUIRED_PACKAGES[@]}"; do
+    for r in "${REMOVE_PACKAGES[@]}"; do [[ $p == "$r" ]] && err "config: $p is in REQUIRED_PACKAGES and REMOVE_PACKAGES - it is kept; fix config.conf"; done
+  done
 }
+warn_once() { [[ " ${_WARNED[*]} " == *" $1 "* ]] && return; _WARNED+=("$1"); echo "[CONFIG] $1" >&2; }
 
 cp_init() { # category "$@"
   CP_CAT=$1; shift

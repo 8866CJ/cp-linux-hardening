@@ -503,7 +503,10 @@ def s_mail_name(q):
             t = open(f, errors="replace").read()
         except OSError:
             continue
-        for m in re.finditer(r"(?:source|informant|whistle-?blower|tipster)\b[^.\n]{0,60}?\b(?:is|was|named|:|called)\s+([A-Z][a-z]+(?:\s+[A-Z][a-z'-]+){1,2})", t):
+        pats = (r"(?:source|informant|whistle-?blower|tipster)\b[^.\n]{0,60}?\b(?:is|was|named|:|called)\s+([A-Z][a-z]+(?:\s+[A-Z][a-z'-]+){1,2})",
+                r"\b(?:came|come|got (?:it|them)|leaked|obtained|received|passed on|handed over)\s+(?:to me\s+)?(?:from|by)\s+([A-Z][a-z]+(?:\s+[A-Z][a-z'-]+){1,2})",
+                r"\b(?:thanks to|courtesy of|provided by|supplied by)\s+([A-Z][a-z]+(?:\s+[A-Z][a-z'-]+){1,2})")
+        for m in (mm for pat in pats for mm in re.finditer(pat, t)):
             names.append(m.group(1))
             ev.append(f"{f}: ...{m.group(0)[:70]}")
     out = sorted(set(names))

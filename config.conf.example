@@ -23,7 +23,8 @@ REQUIRED_SERVICES=(sshd)
 REQUIRED_PACKAGES=(firefox thunderbird perl)
 
 # ---- README: "Management now requires ... installed" (apt package names) ----
-INSTALL_PACKAGES=(x2goserver)
+# Only what the README asks to install. A package also in REMOVE_PACKAGES is removed, not installed.
+INSTALL_PACKAGES=()                # e.g. (x2goserver)
 
 # ---- Decisions you make after reading the audit ----
 # Services to disable without being asked. Others found are offered one by one.
@@ -120,7 +121,13 @@ UMASK_FIX="yes"
 MOZ_CFG_FIX="yes"
 # System programs that differ from their package (a trojaned ss, last, ps ...): reinstalled from the package.
 TROJAN_FIX="yes"
-SSH_KEYS_KEEP=()                 # users whose authorized_keys the README says to keep
+SSH_KEYS_KEEP=()
+# Samba shares the README keeps open to guests (a public drop box), by section name, e.g. (submissions). Every other
+# share loses guest access; SMB1 and world-writable create/directory masks are fixed too (SAMBA_FIX).
+SAMBA_GUEST_SHARES=()
+SAMBA_FIX="yes"
+# LibreOffice macro security raised to High for every user who has it at Low/Medium.
+LIBREOFFICE_FIX="yes"                 # users whose authorized_keys the README says to keep
 
 # ---- Display manager ----
 # GDM: [security] AllowRoot=false, [xdmcp] Enable=false, root refused in every /etc/pam.d/gdm-* file.

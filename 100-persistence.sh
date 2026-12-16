@@ -247,6 +247,32 @@ for f in /etc/ld.so.conf.d/*.conf; do
   if ! is_apply; then would "remove $f and run ldconfig"
   elif forensics_gate "remove $f"; then fix "remove $f (library path $bad; copy in the backup folder) and run ldconfig" ld_remove "$f"; fi
 done
+# message-of-the-day scripts run as root at every SSH and console sign-in.
+for f in /etc/update-motd.d/*; do [[ -f $f ]] && ! owned "$f" && hook_case "motd script" "$f" '.'; done
+# Desktop autostart entries (system-wide and per user) run at every graphical sign-in.
+for f in /etc/xdg/autostart/*.desktop /home/*/.config/autostart/*.desktop /root/.config/autostart/*.desktop; do
+  [[ -f $f ]] || continue; owned "$f" && continue; is_protected_path "$f" && continue
+  p=$(unowned_prog "$(grep -m1 -E '^[[:space:]]*Exec[[:space:]]*=' "$f")") || continue
+  report "autostart entry $f runs $p (from no package) at every desktop sign-in"
+  [[ ${HOOK_FIX,,} == no ]] && continue
+  if ! is_apply; then would "remove autostart entry $f"
+  elif forensics_gate "remove $f"; then fix "remove autostart entry $f (runs $p; copy in the backup folder)" hook_remove "$f"; fi
+done
+# polkit local authority (.pkla) granting every user (unix-user:* / unix-group:*) administrative actions without a
+# password: removed when from no package. JavaScript rules that return YES are reported.
+for f in /etc/polkit-1/localauthority/*/*.pkla /var/lib/polkit-1/localauthority/*/*.pkla; do
+  [[ -f $f ]] || continue; owned "$f" && continue
+  grep -qE '^[[:space:]]*Identity[[:space:]]*=.*unix-(user|group):\*' "$f" || continue
+  grep -qE '^[[:space:]]*Result(Any|Inactive|Active)[[:space:]]*=[[:space:]]*yes' "$f" || continue
+  report "polkit rule $f lets every user do $(grep -m1 -E '^[[:space:]]*Action' "$f") without a password"
+  [[ ${HOOK_FIX,,} == no ]] && continue
+  if ! is_apply; then would "remove polkit rule $f"
+  elif forensics_gate "remove $f"; then fix "remove polkit rule $f (every user, no password; copy in the backup folder)" hook_remove "$f"; fi
+done
+for f in /etc/polkit-1/rules.d/*.rules; do
+  [[ -f $f ]] || continue; owned "$f" && continue
+  grep -q 'polkit.Result.YES' "$f" && report "polkit JavaScript rule from no package returns YES: $f - read it"
+done
 if (( HOOKS_CHANGED )) && is_apply; then systemctl daemon-reload 2>/dev/null; udevadm control --reload-rules 2>/dev/null; fi
 
 section "System programs that differ from their package (trojans)"

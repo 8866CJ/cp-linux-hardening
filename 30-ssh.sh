@@ -50,6 +50,8 @@ if [[ ${SSH_EXTRA,,} != no ]]; then
   # Drop-ins in sshd_config.d are read first and win; apply_setting edits them too. Scored on a practice image
   # (PermitUserEnvironment yes and MaxAuthTries 64 planted in drop-ins).
   want PermitUserEnvironment no "CIS; scored on a practice image"
+  want PermitTunnel no "tun devices over SSH: a VPN into the network"
+  want GatewayPorts no "forwarded ports open to other hosts"
   want MaxAuthTries 4 "CIS (<= 6 scored on a practice image)"
   want HostbasedAuthentication no "CIS"
   want IgnoreRhosts yes "CIS"

@@ -149,7 +149,7 @@ section "Firefox / Thunderbird autoconfig prefs that turn security off"
 # mozilla.cfg (autoconfig) and defaults/pref/*.js are read by every profile; lockPref there cannot be changed in the
 # browser. Practice images locked TLS 1.0 and Safe Browsing off this way. Option MOZ_CFG_FIX: the line is commented
 # out with // (line 1 of a .cfg must stay a comment and is never touched). Backups first.
-MOZ_WEAK='(lockPref|defaultPref|pref|user_pref)\([[:space:]]*"(security\.tls\.version\.min"[[:space:]]*,[[:space:]]*[0-2][[:space:]]*\)|browser\.safebrowsing\.[a-z.]*enabled"[[:space:]]*,[[:space:]]*false|dom\.disable_open_during_load"[[:space:]]*,[[:space:]]*false|xpinstall\.signatures\.required"[[:space:]]*,[[:space:]]*false|security\.ssl\.require_safe_negotiation"[[:space:]]*,[[:space:]]*false|security\.OCSP\.enabled"[[:space:]]*,[[:space:]]*0|security\.mixed_content\.block_active_content"[[:space:]]*,[[:space:]]*false|privacy\.trackingprotection\.enabled"[[:space:]]*,[[:space:]]*false|network\.cookie\.cookieBehavior"[[:space:]]*,[[:space:]]*0)'
+MOZ_WEAK='(lockPref|defaultPref|pref|user_pref)\([[:space:]]*"(security\.tls\.version\.min"[[:space:]]*,[[:space:]]*[0-2][[:space:]]*\)|browser\.safebrowsing\.[a-z.]*enabled"[[:space:]]*,[[:space:]]*false|dom\.disable_open_during_load"[[:space:]]*,[[:space:]]*false|xpinstall\.signatures\.required"[[:space:]]*,[[:space:]]*false|security\.ssl\.require_safe_negotiation"[[:space:]]*,[[:space:]]*false|security\.OCSP\.enabled"[[:space:]]*,[[:space:]]*0|security\.mixed_content\.block_active_content"[[:space:]]*,[[:space:]]*false|privacy\.trackingprotection\.enabled"[[:space:]]*,[[:space:]]*false|network\.cookie\.cookieBehavior"[[:space:]]*,[[:space:]]*0|mailnews\.message_display\.disable_remote_image"[[:space:]]*,[[:space:]]*false|mail\.phishing\.detection\.enabled"[[:space:]]*,[[:space:]]*false|mailnews\.display\.html_as"[[:space:]]*,[[:space:]]*0)'
 moz_fix() { # file
   local f=$1 t; t=$(mktemp) || return 1; backup_file "$f"
   CP_RE=$MOZ_WEAK awk 'NR>1 && $0 !~ /^[[:space:]]*\/\// && $0 ~ ENVIRON["CP_RE"] { print "// disabled by cp scripts: " $0; next } { print }' "$f" >"$t" && cat "$t" >"$f"; rm -f "$t"
@@ -466,9 +466,50 @@ if [[ -f /etc/nginx/nginx.conf ]] && reviewed nginx nginx; then
 fi
 if [[ -f /etc/samba/smb.conf ]] && reviewed smbd samba; then
   F=/etc/samba/smb.conf
-  report "samba: check these lines by eye - usual hardening: guest ok = no, map to guest = never, restrict anonymous = 2, server min protocol = SMB2   [$F]"
-  grep -nEi '^[[:space:]]*(guest ok|map to guest|public|writable|writeable|read only|server min protocol|restrict anonymous)[[:space:]]*=' $F | while IFS= read -r l; do info "samba: $l"; done
+  grep -nEi '^[[:space:]]*(guest ok|map to guest|public|writable|writeable|read only|server min protocol|restrict anonymous|create mask|create mode|directory mask|directory mode)[[:space:]]*=' $F | while IFS= read -r l; do info "samba: $l"; done
+  # SAMBA_FIX: SMB1 (NT1/LANMAN/CORE) off; shares not named in SAMBA_GUEST_SHARES (a README drop box) lose guest
+  # access; create/directory masks that let others write lose that bit. testparm checks it; rolled back otherwise.
+  smb_fix_stream() { # file "guest shares" -> stdout
+    awk -v keep=" ${SAMBA_GUEST_SHARES[*]} " '
+      function low(x) { return tolower(x) }
+      /^[ \t]*\[/ { sec = $0; gsub(/^[ \t]*\[|\][ \t]*$/, "", sec); s = low(sec); print; next }
+      /^[ \t]*[#;]/ || !/=/ { print; next }
+      { k = $0; sub(/=.*/, "", k); gsub(/^[ \t]+|[ \t]+$/, "", k); k = low(k); v = $0; sub(/^[^=]*=[ \t]*/, "", v); gsub(/[ \t]+$/, "", v)
+        ind = $0; sub(/[^ \t].*$/, "", ind)
+        if (s == "global" && k == "server min protocol" && v ~ /^(NT1|LANMAN1|LANMAN2|CORE|COREPLUS)$/) { print ind "server min protocol = SMB2"; next }
+        if (s != "global" && s != "homes" && s != "printers" && s != "print$" && index(keep, " " sec " ") == 0 && (k == "guest ok" || k == "public") && low(v) ~ /^(yes|true|1)$/) { print ind k " = no"; next }
+        if ((k == "create mask" || k == "create mode") && v ~ /^0?[0-7][0-7][2367]$/) { print ind k " = 0664"; next }
+        if ((k == "directory mask" || k == "directory mode") && v ~ /^0?[0-7][0-7][2367]$/) { print ind k " = 0775"; next }
+        print }' "$1"
+  }
+  smb_fix() {
+    local t; t=$(mktemp) || return 1
+    smb_fix_stream "$F" >"$t" || { rm -f "$t"; return 1; }
+    if ! testparm -s "$t" >/dev/null 2>&1; then echo "testparm rejects the edited smb.conf; left unchanged"; rm -f "$t"; return 1; fi
+    backup_file "$F"; cat "$t" >"$F"; rm -f "$t"
+    systemctl reload smbd 2>/dev/null || systemctl restart smbd
+  }
+  ch=$(diff <(smb_fix_stream "$F") "$F" | grep -c '^<')
+  if (( ch == 0 )); then ok "samba: no SMB1, guest-access or world-writable mask to fix (guest shares kept: ${SAMBA_GUEST_SHARES[*]:-none})"
+  else
+    diff <(smb_fix_stream "$F") "$F" | grep '^[<>]' | sed 's/^/      /' | tee -a "$CP_LOG"
+    if [[ ${SAMBA_FIX,,} == no ]]; then report "samba: $ch line(s) would change (SAMBA_FIX=no)"
+    else fix "samba: $ch line(s): SMB1 off, guest access off except ${SAMBA_GUEST_SHARES[*]:-none}, masks without others-write; testparm-checked" smb_fix; fi
+  fi
+  (( ${#SAMBA_GUEST_SHARES[@]} )) || report "samba: SAMBA_GUEST_SHARES is empty: guest access is turned off on every share - list the README's public drop box there if it has one"
 fi
+
+section "LibreOffice macro security (every user)"
+# MacroSecurityLevel 0 (Low) runs any macro in a document. 2 (High) runs only signed macros from trusted sources.
+nlo=0
+for x in /home/*/.config/libreoffice/*/user/registrymodifications.xcu /root/.config/libreoffice/*/user/registrymodifications.xcu; do
+  [[ -f $x ]] || continue
+  grep -qE 'Security/Scripting"><prop oor:name="MacroSecurityLevel"[^>]*><value>[01]</value>' "$x" || continue
+  nlo=$((nlo+1))
+  if [[ ${LIBREOFFICE_FIX:-yes} == no ]]; then report "$x: LibreOffice macro security is Low/Medium"
+  else fix "$x: LibreOffice MacroSecurityLevel 2 (High; was Low/Medium)" safe_sed "$x" true 's#(Security/Scripting"><prop oor:name="MacroSecurityLevel"[^>]*><value>)[01](</value>)#\12\2#'; fi
+done
+(( nlo )) || ok "no user has LibreOffice macro security below High"
 for F in /etc/mysql/mysql.conf.d/mysqld.cnf /etc/mysql/mariadb.conf.d/50-server.cnf /etc/mysql/my.cnf; do
   [[ -f $F ]] || continue
   is_protected_service mysql || continue

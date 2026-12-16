@@ -86,6 +86,14 @@ if [[ ${SYSCTL_EXTRA,,} == yes ]]; then
   want fs.protected_hardlinks 1 "$K"
   want fs.protected_symlinks 1 "$K"
   want fs.protected_regular 2 "$K" explicit
+  # yama ptrace_scope: at least 1 (one process may not read another's memory); never lowered (2/3 stay).
+  pt=$(sysctl -n kernel.yama.ptrace_scope 2>/dev/null)
+  if [[ -n $pt ]]; then
+    if [[ $pt =~ ^[0-9]+$ ]] && (( pt >= 1 )) && [[ -z $(late_files kernel.yama.ptrace_scope | xargs -r grep -hE '^[[:space:]]*kernel[./]yama[./]ptrace_scope[[:space:]]*=[[:space:]]*0[[:space:]]*$' 2>/dev/null) ]] &&
+       ! grep -Eq '^[[:space:]]*kernel[./]yama[./]ptrace_scope[[:space:]]*=[[:space:]]*0[[:space:]]*$' "$F" 2>/dev/null; then
+      ok "kernel.yama.ptrace_scope = $pt"
+    else want kernel.yama.ptrace_scope "$( [[ $pt =~ ^[0-9]+$ ]] && (( pt > 1 )) && echo "$pt" || echo 1)" "$K" explicit; fi
+  fi
   # perf_event_paranoid: at least 2 (Debian ships 3, Ubuntu 4 - never lowered).
   pe=$(sysctl -n kernel.perf_event_paranoid 2>/dev/null)
   if [[ $pe =~ ^-?[0-9]+$ ]] && (( pe >= 2 )) && [[ -z $(late_files kernel.perf_event_paranoid | xargs -r grep -hE '^[[:space:]]*kernel[./]perf_event_paranoid[[:space:]]*=[[:space:]]*(-1|0|1)[[:space:]]*$') ]] &&

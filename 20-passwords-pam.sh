@@ -65,6 +65,16 @@ for f in /etc/pam.d/*; do
       's/^([[:space:]]*auth[[:space:]]+(sufficient|\[[^]]*success=(done|ok)[^]]*\])[[:space:]]+pam_permit\.so.*)$/# disabled by cp scripts: \1/'
   done < <(grep -E '^[[:space:]]*auth[[:space:]]+(sufficient|\[[^]]*success=(done|ok)[^]]*\])[[:space:]]+pam_permit\.so' "$f")
 done
+# pam_listfile "sense=allow" marked sufficient: every user named in the list signs in with ANY password.
+for f in /etc/pam.d/*; do
+  [[ -f $f ]] || continue
+  while IFS= read -r l; do
+    npp=$((npp+1))
+    if [[ ${PAM_PERMIT_FIX,,} == no ]]; then report "$f lets listed users in without a password: $l"; continue; fi
+    fix "$f: comment out '$l' (users in its list sign in with any password)" safe_sed "$f" pam_sane \
+      's/^([[:space:]]*auth[[:space:]]+(sufficient|\[[^]]*success=(done|ok)[^]]*\])[[:space:]]+pam_listfile\.so.*sense=allow.*)$/# disabled by cp scripts: \1/'
+  done < <(grep -E '^[[:space:]]*auth[[:space:]]+(sufficient|\[[^]]*success=(done|ok)[^]]*\])[[:space:]]+pam_listfile\.so.*sense=allow' "$f")
+done
 (( npp )) || ok "no auth stack ends with pam_permit"
 
 section "Null passwords, minimum length, history"
