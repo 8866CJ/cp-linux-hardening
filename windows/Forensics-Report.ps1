@@ -53,6 +53,60 @@ function Show-File($f, [switch]$Hashes) {
     }
     $streams = @(Get-Item -LiteralPath $f.FullName -Stream * | Where-Object { $_.Stream -notin ':$DATA', 'Zone.Identifier' })
     foreach ($s in $streams) { W "          hidden stream '$($s.Stream)': $((Get-Content -LiteralPath $f.FullName -Stream $s.Stream -Raw) -replace '\s+', ' ')" }
+    if ($f.Extension -match '^\.(gz|gzip)$') { Show-Gzip $f.FullName }
+    if ($f.Extension -eq '.zip') { Show-Zip $f.FullName }
+    if ($f.Extension -match '^\.(cer|crt|der|pem)$') { Show-Cert $f.FullName }
+}
+# Compressed logs: the text inside, and the public IP addresses in it (questions ask "from which IP address").
+function Show-Gzip($p) {
+    $fs = $null
+    try {
+        $fs = [IO.File]::OpenRead($p); $sr = New-Object IO.StreamReader((New-Object IO.Compression.GZipStream($fs, [IO.Compression.CompressionMode]::Decompress)))
+        $text = New-Object Collections.Generic.List[string]; $l = $sr.ReadLine()
+        while ($null -ne $l -and $text.Count -lt 200) { $text.Add($l); $l = $sr.ReadLine() }
+        W '          decompressed:'; $text | Select-Object -First 60 | ForEach-Object { W "            $_" }
+        Show-PublicIps ($text -join "`n")
+    } catch { W "          (could not decompress: $($_.Exception.Message))" } finally { if ($fs) { $fs.Close() } }
+}
+function Show-Zip($p) {
+    try {
+        Add-Type -AssemblyName System.IO.Compression.FileSystem; $z = [IO.Compression.ZipFile]::OpenRead($p)
+        try {
+            foreach ($e in @($z.Entries | Select-Object -First 30)) {
+                W "          zip entry $($e.FullName) ($($e.Length) bytes, $($e.LastWriteTime))"
+                if ($e.Length -lt 20KB -and $e.Name -match '\.(txt|log|csv|ini|cfg|conf|xml|json|md)$') {
+                    $sr = New-Object IO.StreamReader($e.Open()); $t = $sr.ReadToEnd(); $sr.Close()
+                    $t -split "`r?`n" | Select-Object -First 20 | ForEach-Object { W "            $_" }; Show-PublicIps $t
+                }
+            }
+        } finally { $z.Dispose() }
+    } catch { W "          (could not open the zip: $($_.Exception.Message))" }
+}
+function Show-PublicIps([string]$Text) {
+    $ips = @([regex]::Matches($Text, '\b(?:\d{1,3}\.){3}\d{1,3}\b') | ForEach-Object Value | Sort-Object -Unique |
+        Where-Object { $_ -notmatch '^(10\.|127\.|0\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|255\.)' })
+    if ($ips) { W "          public IP addresses: $($ips -join ', ')" }
+}
+# Certificate files (DER or PEM): who they name.
+function Show-Cert($p) {
+    try {
+        $b = [IO.File]::ReadAllBytes($p); $t = [Text.Encoding]::ASCII.GetString($b)
+        if ($t -match '-----BEGIN CERTIFICATE-----([\s\S]+?)-----END CERTIFICATE-----') { $b = [Convert]::FromBase64String(($Matches[1] -replace '\s', '')) }
+        $c = [Security.Cryptography.X509Certificates.X509Certificate2]::new($b)
+        W "          certificate subject: $($c.Subject)"
+        W "          issuer: $($c.Issuer) | valid $($c.NotBefore) - $($c.NotAfter) | thumbprint $($c.Thumbprint)"
+    } catch { W "          (not a certificate Windows can read: $($_.Exception.Message))" }
+}
+# Registry values under a key, and under its subkeys.
+function Show-RegValues($Key, [int]$Max = 60) {
+    $n = 0
+    foreach ($k in @(Get-Item -LiteralPath $Key) + @(Get-ChildItem -LiteralPath $Key -Recurse -ErrorAction SilentlyContinue)) {
+        foreach ($v in $k.GetValueNames()) {
+            if ($n++ -ge $Max) { W '      ... (more values)'; return }
+            W "    REG $($k.Name)\$(if ($v) { $v } else { '(default)' }) = $($k.GetValue($v))"
+        }
+    }
+    if (-not $n) { W "    REG $Key : (no values)" }
 }
 function Show-Decoded($s) {
     try { $t = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($s)); if ($t -match '^[\x20-\x7E\r\n\t]+$') { W "    base64 '$s' -> $t" } } catch { }
@@ -179,6 +233,39 @@ foreach ($q in $questions) {
                 W "    EVENT $log $($e.TimeCreated.ToString('yyyy-MM-dd HH:mm:ss')) id $($e.Id) source '$($e.ProviderName)': $(($msg -replace '\s+', ' ').Trim())"
             }
             if (-not $ev) { W "    (no matching events in $log)" }
+        }
+    }
+
+    # Folders the question names: what is in them (compressed logs, certificates, small text files are opened).
+    foreach ($m in [regex]::Matches($body, '\b[A-Za-z]:\\[^\s"''<>|?*,;()]+')) {
+        $d = $m.Value.TrimEnd('.', ':', '\')
+        if ($d.Length -le 3 -or -not (Test-Path -LiteralPath $d -PathType Container)) { continue }
+        W "    FOLDER $d  owner $(Get-Owner $d)"
+        foreach ($f in @(Get-ChildItem -LiteralPath $d -Recurse -File -Force -ErrorAction SilentlyContinue | Select-Object -First 25)) { Show-File $f -Hashes:$wantHash }
+    }
+
+    # Command history: every account's PowerShell (PSReadLine) history, and the hosts its URLs name.
+    if ($body -match '(?i)PowerShell history|PSReadLine|ConsoleHost_history|command history|commands? (?:that )?(?:were|was) (?:typed|run|entered)') {
+        foreach ($h in Get-ChildItem 'C:\Users\*\AppData\Roaming\Microsoft\Windows\PowerShell\PSReadLine\*_history.txt' -Force -ErrorAction SilentlyContinue) {
+            $hl = @(Get-Content -LiteralPath $h.FullName -ErrorAction SilentlyContinue)
+            W "    HISTORY $(($h.FullName -split '\\')[2]) ($($hl.Count) commands, last written $($h.LastWriteTime)):"
+            $hl | Select-Object -Last 40 | ForEach-Object { W "      $_" }
+            $hosts = @([regex]::Matches(($hl -join "`n"), '(?i)\b(?:https?|ftp|sftp|ftps)://([^/\s"'':]+)') | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
+            if ($hosts) { W "      hosts in URLs: $($hosts -join ', ')" }
+        }
+    }
+
+    # Registry keys the question names. A hive root (HKEY_USERS\.DEFAULT, HKLM\SOFTWARE) is too big to list: only its
+    # Software subkeys that are not Windows' own are shown.
+    foreach ($m in [regex]::Matches($body, '(?i)\b(HKEY_[A-Z_]+|HKLM|HKCU|HKU|HKCR)(\\[^\s"''<>|?*,;()]*)?')) {
+        $root = @{ HKLM = 'HKEY_LOCAL_MACHINE'; HKCU = 'HKEY_CURRENT_USER'; HKU = 'HKEY_USERS'; HKCR = 'HKEY_CLASSES_ROOT' }[$m.Groups[1].Value.ToUpper()]
+        if (-not $root) { $root = $m.Groups[1].Value.ToUpper() }
+        $rel = $m.Groups[2].Value.TrimEnd('.', '\'); $key = "Registry::$root$rel"; $depth = @($rel -split '\\' | Where-Object { $_ }).Count
+        if (-not $depth -or -not (Test-Path -LiteralPath $key)) { if ($depth) { W "    (registry key $root$rel not found)" }; continue }
+        if ($depth -ge 2) { Show-RegValues $key; continue }
+        $sw = if (Test-Path -LiteralPath "$key\Software") { "$key\Software" } else { $key }
+        foreach ($c in Get-ChildItem -LiteralPath $sw -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -notmatch '^(Microsoft|Classes|Policies|Wow6432Node|AppDataLow|RegisteredApplications|Clients|ODBC|Intel|Realtek|VMware, Inc\.|Red Hat)$' }) {
+            Show-RegValues $c.PSPath 30
         }
     }
 

@@ -63,7 +63,7 @@
     # Add a name only when the summary/audit shows that finding and the README does not need it:
     #   PrivGroups       remove members of Backup Operators, Power Users, Remote Management Users, ... (keeps Groups below)
     #   PasswordRequired require a password on accounts flagged "password not required"
-    #   Winlogon         restore Userinit / Shell          AppInit     clear AppInit_DLLs (DLLs quarantined)
+    #   Winlogon         restore Userinit / Shell          AppInit     clear AppInit_DLLs (DLLs quarantined), LoadAppInit_DLLs 0
     #   SilentExit       remove SilentProcessExit monitors  PortProxy  netsh portproxy reset
     #   PsProfile        quarantine PowerShell profile scripts
     #   PortRules        remove inbound allow rules that open a port for no program
@@ -76,7 +76,8 @@
     #   DcUsers          domain controller: DISABLE enabled domain users not in the README
     #   DnsZones         DNS server: no zone transfers, secure updates on AD zones
     #   ExploitProtection  system-wide DEP / ASLR / Control Flow Guard switched off, or boot DEP not on for all programs
-    #   PolicyFile       local Group Policy file (Registry.pol) that turns Defender or Windows Update off
+    #   PolicyFile       local Group Policy files (Registry.pol, computer AND user) that turn Defender / Windows Update off or weaken a
+    #                    security setting (AlwaysInstallElevated, WinRM unencrypted/Basic, NLA, UAC, attachment zone info, SmartScreen, firewall)
     #   LsaPackages      LSA Notification / Security / Authentication packages that are not Microsoft files (password stealers)
     #   NetshHelpers     netsh helper DLLs that are not signed Microsoft files in System32 (DLL quarantined)
     #   AppCertDlls      AppCertDlls entries (loaded into every process that starts another; DLLs quarantined)
@@ -89,6 +90,12 @@
     #   ChromeSettings   Chrome profiles with ad topics / ad measurement / unsafe privacy settings (written to the profile and as policy)
     #   PowerSettings    no password on wake, Automatic Maintenance disabled
     #   DcDirectory      domain controller: anyone may join computers, anonymous LDAP, delegation, accounts without Kerberos pre-auth
+    #   DefaultProfile   Default user profile hive (copied into every new account): Run entries (program quarantined), SaveZoneInformation = 1,
+    #                    AlwaysInstallElevated, per-user Shell, DisableTaskMgr, LowRiskFileTypes with programs
+    #   ComTasks         scheduled tasks (hidden ones too) whose COM handler DLL is outside Windows / Program Files (task, class and DLL removed)
+    #   MozillaPrefs     Firefox / Thunderbird pref files that weaken security (mozilla.cfg, defaults\pref, Thunderbird profiles): TLS minimum,
+    #                    safe browsing, add-on signatures, remote content and scam detection in mail; the line gets the safe value
+    #   LibreOfficeMacros  LibreOffice macro security Low / Medium for a user -> Very high
     Fix = @()                # e.g. @('Winlogon', 'PortProxy')
     RemoveRootCerts = @()    # thumbprints, only with 'RootCerts' in Fix
     LegalNoticeText = ''     # text for 'LegalNotice' (empty = a standard notice)

@@ -62,16 +62,19 @@ Never put README passwords in the file.
 - Read the EVIDENCE under each question and the SYSTEM SUMMARY. Typical answers: the account not in the README (intruder), the share with `Everyone=Full`, a non-Windows task that runs a script as SYSTEM, the WMI filter name.
 - Read triggers exactly: "at every logon" means the task with trigger `Logon`, not the one with `Boot`.
 - The run solves these on its own, so leave them out of `ForensicsAnswers`: MD5/SHA-1/SHA-256/SHA-384/SHA-512/RIPEMD-160 of a file (full path, ~user path, or just a file name when only one file has it); "the share name" / "the absolute path of the directory being shared" when exactly one non-default share exists; base64, hex or binary in a named file; rot13 only when the question says rot13 (a Caesar shift is answered by hand); URL-encoded text only when the question says URL-encoded/decoded; "who owns file X". If the report already shows the decoded text, you may still put it in.
+- The report opens what a question points at: folders it names (every file inside, with `.gz`/`.zip` contents and the public IP addresses in them, and the subject of `.cer`/`.crt`/`.pem` certificates), every account's PowerShell history when the question mentions command history (with the hosts its URLs name), and registry keys it names (for a hive root such as `HKEY_USERS\.DEFAULT`, the values under its non-Windows `Software` subkeys). Answer from those lines.
 - Real CyberPatriot files show an example answer (`EXAMPLE: ...`) above the blank `ANSWER:` line. Never answer with the example; the run only fills blank / `<Type Answer Here>` lines and ignores example text.
 
 ## Extra findings (`Fix`)
 
-The report's SYSTEM SUMMARY and `-Audit` list extra findings by name: `PrivGroups`, `PasswordRequired`, `Winlogon`, `AppInit`, `SilentExit`, `PortProxy`, `PsProfile`, `PortRules`, `RootCerts`, `Proxy`, `Firefox`, `EventLogs`, `LegalNotice`, `StoreGames`, `DcAdmins`, `DcUsers`, `DnsZones`, `DcDirectory`, `LsaPackages`, `NetshHelpers`, `AppCertDlls`, `UnquotedPaths`, `ServicePerms`, `ForcedExtensions`, `OfficeMacros`, `BitsJobs`. A forced extension is never needed unless the README names it.
+The report's SYSTEM SUMMARY and `-Audit` list extra findings by name: `PrivGroups`, `PasswordRequired`, `Winlogon`, `AppInit`, `SilentExit`, `PortProxy`, `PsProfile`, `PortRules`, `RootCerts`, `Proxy`, `Firefox`, `EventLogs`, `LegalNotice`, `StoreGames`, `DcAdmins`, `DcUsers`, `DnsZones`, `DcDirectory`, `LsaPackages`, `NetshHelpers`, `AppCertDlls`, `UnquotedPaths`, `ServicePerms`, `ForcedExtensions`, `OfficeMacros`, `BitsJobs`, `PolicyFile`, `ExploitProtection`, `DefaultProfile`, `ComTasks`, `MozillaPrefs`, `LibreOfficeMacros`. A forced extension is never needed unless the README names it.
 
 - Add a name to `Fix` only when the summary shows that finding and the README does not need it. No finding, no name.
 - `PrivGroups` keeps anyone the README's `Groups` lists in that group.
 - `RootCerts` removes only thumbprints you list in `RemoveRootCerts`; list one only when it is clearly not a public CA (self-made names, the attacker's name, recent and unexplained).
 - `PortRules`: do not add when the open port belongs to a README critical service.
+- `PolicyFile` covers the computer and the user `Registry.pol`; the run also removes the weakened security entries on its own, but list it whenever the summary shows it.
+- `MozillaPrefs` and `LibreOfficeMacros` close Firefox / Thunderbird / LibreOffice before writing; they keep a required program working.
 - `DcUsers` disables, never deletes. Use `DcAdmins`/`DcUsers` only on a domain controller.
 - Findings not in `Fix` still appear in `CP-Errors` for a person to decide.
 

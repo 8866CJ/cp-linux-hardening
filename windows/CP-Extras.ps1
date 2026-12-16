@@ -15,6 +15,16 @@ $FirefoxSafePrefs = [ordered]@{
     'xpinstall.whitelist.required' = 'true'; 'app.update.auto' = 'true'; 'dom.security.https_only_mode' = 'true'
 }
 $EventLogMinKB = @{ Application = 32768; System = 32768; Security = 196608 }
+# Forensics-Report loads only this file: take the Registry.pol reader from the toolkit beside it (one copy of the code).
+if (-not (Get-Command Get-BadPolEntries -ErrorAction SilentlyContinue)) {
+    $cpxToolkit = Join-Path $PSScriptRoot 'CyberPatriot-Toolkit.ps1'
+    if (Test-Path -LiteralPath $cpxToolkit) {
+        foreach ($cpxAst in [System.Management.Automation.Language.Parser]::ParseFile($cpxToolkit, [ref]$null, [ref]$null).EndBlock.Statements) {
+            if ($cpxAst -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $cpxAst.Name -in 'Read-PolFile', 'Get-BadPolEntries') { . ([scriptblock]::Create($cpxAst.Extent.Text)) }
+        }
+    }
+}
+$PolFiles = [ordered]@{ computer = "$env:windir\System32\GroupPolicy\Machine\Registry.pol"; user = "$env:windir\System32\GroupPolicy\User\Registry.pol" }
 
 function Get-ExtraWinlogon {
     $w = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon' -ErrorAction SilentlyContinue
@@ -84,11 +94,14 @@ $Extras = [ordered]@{
             } }
     }
     AppInit = @{
-        Label  = 'AppInit_DLLs (a DLL loaded into every GUI program)'
+        Label  = 'AppInit_DLLs (a DLL loaded into every GUI program), or AppInit DLL loading switched on'
         Detect = { foreach ($k in 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Windows', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows NT\CurrentVersion\Windows') {
-                $p = Get-ItemProperty $k -ErrorAction SilentlyContinue; if ("$($p.AppInit_DLLs)".Trim()) { "$k : AppInit_DLLs = $($p.AppInit_DLLs)  LoadAppInit_DLLs = $($p.LoadAppInit_DLLs)" } } }
+                $p = Get-ItemProperty $k -ErrorAction SilentlyContinue
+                if ("$($p.AppInit_DLLs)".Trim()) { "$k : AppInit_DLLs = $($p.AppInit_DLLs)  LoadAppInit_DLLs = $($p.LoadAppInit_DLLs)" }
+                elseif ("$($p.LoadAppInit_DLLs)" -eq '1') { "$k : LoadAppInit_DLLs = 1 (AppInit DLL loading switched on; Windows has it off)" } } }
         Fix    = { foreach ($k in 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Windows', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows NT\CurrentVersion\Windows') {
-                $p = Get-ItemProperty $k -ErrorAction SilentlyContinue; if (-not "$($p.AppInit_DLLs)".Trim()) { continue }
+                $p = Get-ItemProperty $k -ErrorAction SilentlyContinue
+                if (-not "$($p.AppInit_DLLs)".Trim()) { if ("$($p.LoadAppInit_DLLs)" -eq '1') { Set-ItemProperty $k LoadAppInit_DLLs 0 -Type DWord; Ok "AppInit DLL loading switched off ($k)" }; continue }
                 foreach ($d in "$($p.AppInit_DLLs)" -split '[,; ]+' | Where-Object { $_ }) { if (Test-Path -LiteralPath $d) { Move-ToQuarantine $d } }
                 Set-ItemProperty $k AppInit_DLLs ''; Set-ItemProperty $k LoadAppInit_DLLs 0 -Type DWord; Set-ItemProperty $k RequireSignedAppInit_DLLs 1 -Type DWord; Ok "AppInit_DLLs cleared, signed DLLs required ($k)" } }
     }
@@ -259,11 +272,11 @@ $Extras = [ordered]@{
         Fix    = { Set-ExploitProtection }
     }
     PolicyFile = @{
-        Label  = 'Local Group Policy file (Registry.pol) turns Defender or Windows Update off - it undoes registry fixes at every policy refresh'
-        Detect = { $f = "$env:windir\System32\GroupPolicy\Machine\Registry.pol"
-            if (Test-Path -LiteralPath $f) { $t = [Text.Encoding]::Unicode.GetString([IO.File]::ReadAllBytes($f))
-                foreach ($m in [regex]::Matches($t, '(?i)\[([^\0\[\]]*(?:Windows Defender[^\0]*|WindowsUpdate\\AU))\0;((?:Disable\w+|NoAutoUpdate|Exclusions_\w+))\0;')) { "$($m.Groups[1].Value -replace '^.*Policies\\', '')\$($m.Groups[2].Value)" } } }
-        Fix    = { [void](Remove-BadPolEntries) }
+        Label  = 'Local Group Policy files (Registry.pol, computer and user) that switch a protection off - they undo registry fixes at every policy refresh'
+        Detect = { foreach ($s in $PolFiles.Keys) {
+                Get-BadPolEntries 'Defender', 'Update', 'Security' $PolFiles[$s] | ForEach-Object {
+                    "${s}: $($_.Key)\$($_.Name) = $(if ($_.Type -eq 4 -and $_.Data.Length -ge 4) { [BitConverter]::ToInt32($_.Data, 0) } else { [Text.Encoding]::Unicode.GetString($_.Data).TrimEnd([char]0) })" } } }
+        Fix    = { foreach ($s in $PolFiles.Keys) { [void](Remove-BadPolEntries 'Defender', 'Update', 'Security' $PolFiles[$s]) } }
     }
     LsaPackages = @{
         Label  = 'LSA packages that are not Microsoft files (a rogue Notification Package sees every new password in plain text)'
@@ -328,6 +341,50 @@ $Extras = [ordered]@{
                     foreach ($a in @($acl.Access | Where-Object { "$($_.IdentityReference)" -in @($bad | ForEach-Object { $_.Who }) -and -not $_.IsInherited })) { [void]$acl.RemoveAccessRule($a); $hit = $true }
                     if ($hit) { Set-Acl "AD:\$t" $acl; Ok "Removed $(@($bad | ForEach-Object { $_.Who }) -join ', ') from the permissions of $t" }
                 } } }
+    }
+    DefaultProfile = @{
+        Label  = 'Default user profile (C:\Users\Default\NTUSER.DAT, copied into every new account): Run entries or weakened settings'
+        Detect = { Invoke-ExtraDefaultHive { param($r) Get-ExtraDefaultProfile $r | ForEach-Object { "$($_.Key)\$($_.Name) = $($_.Value)" } } }
+        Fix    = { Invoke-ExtraDefaultHive { param($r) foreach ($b in @(Get-ExtraDefaultProfile $r)) {
+                    Remove-ItemProperty "$r\$($b.Key)" -Name $b.Name -ErrorAction SilentlyContinue
+                    if ($b.Kind -eq 'run') { $f = Get-ExtraCommandFile $b.Value; if ($f -and $f -notmatch '(?i)^C:\\(Windows|Program Files)' -and (Test-Path -LiteralPath $f)) { Move-ToQuarantine $f } }
+                    Ok "Default profile: removed $($b.Key)\$($b.Name) ($($b.Value))" } } }
+    }
+    ComTasks = @{
+        Label  = 'Scheduled tasks (hidden ones too) whose action runs a COM handler DLL from outside Windows / Program Files'
+        Detect = { Get-ExtraComTasks | ForEach-Object { "$($_.Path)$(if ($_.Hidden) { ' [hidden]' }) -> COM class $($_.ClassId) -> $($_.Dll)" } }
+        Fix    = { $svc = New-Object -ComObject Schedule.Service; $svc.Connect()
+            foreach ($c in @(Get-ExtraComTasks)) {
+                try { $svc.GetFolder($c.Folder).DeleteTask($c.Name, 0) } catch { Invoke-ExtraAsSystem "schtasks.exe /delete /tn `"$($c.Path)`" /f" | Out-Null }
+                if (@(Get-ExtraComTasks | Where-Object { $_.Path -eq $c.Path })) { Warn "Could not remove scheduled task $($c.Path) - delete it in Task Scheduler (View > Show Hidden Tasks)"; continue }
+                Ok "Removed scheduled task $($c.Path) (COM handler $($c.ClassId) -> $($c.Dll))"
+                if (-not @(Get-ExtraComTasks | Where-Object { $_.ClassId -eq $c.ClassId })) {   # no other task uses the class
+                    foreach ($k in "HKLM:\SOFTWARE\Classes\CLSID\$($c.ClassId)", "HKLM:\SOFTWARE\WOW6432Node\Classes\CLSID\$($c.ClassId)") { if (Test-Path -LiteralPath $k) { Remove-Item -LiteralPath $k -Recurse -Force } }
+                    if (Test-Path -LiteralPath $c.Dll) { Move-ToQuarantine $c.Dll }
+                } } }
+    }
+    MozillaPrefs = @{
+        Label  = 'Firefox / Thunderbird preference files that weaken a security setting (mozilla.cfg and defaults\pref in the program folder, Thunderbird profiles)'
+        Detect = { Get-ExtraMozillaPrefs | ForEach-Object { "$($_.File) line $($_.Line): $($_.Key) = $($_.Value)" } }
+        Fix    = { Get-Process firefox, thunderbird -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 1
+            foreach ($g in @(Get-ExtraMozillaPrefs | Group-Object File)) {
+                $p = $g.Name; $t = [IO.File]::ReadAllText($p); $nl = if ($t -match "`r`n") { "`r`n" } else { "`n" }; $ls = $t -split "`r?`n"
+                foreach ($b in $g.Group) {
+                    $want = $MozillaSafePrefs[$b.Key] -replace '^>=', ''
+                    $ls[$b.Line - 1] = $ls[$b.Line - 1] -replace $MozPrefLine, ('${1}' + $want + '${4}')
+                    Ok "$p : $($b.Key) = $want (was $($b.Value))"
+                }
+                if (-not (Test-Path -LiteralPath "$p.cp-backup")) { Copy-Item -LiteralPath $p "$p.cp-backup" -Force }
+                [IO.File]::WriteAllText($p, ($ls -join $nl), (New-Object Text.UTF8Encoding($false)))
+            } }
+    }
+    LibreOfficeMacros = @{
+        Label  = 'LibreOffice macro security below High for a user (Tools > Options > Security > Macro Security)'
+        Detect = { Get-ExtraLibreOfficeMacros | ForEach-Object { "$($_.File): MacroSecurityLevel = $($_.Level) ($(@('Low', 'Medium')[$_.Level]))" } }
+        Fix    = { Get-Process soffice, soffice.bin -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 1
+            foreach ($f in @(Get-ExtraLibreOfficeMacros | ForEach-Object File | Sort-Object -Unique)) {
+                $t = [regex]::Replace([IO.File]::ReadAllText($f), $LoMacroItem, { param($m) if ([int]$m.Groups[2].Value -lt 2) { $m.Groups[1].Value + '3' + $m.Groups[3].Value } else { $m.Value } })
+                [IO.File]::WriteAllText($f, $t, (New-Object Text.UTF8Encoding($false))); Ok "LibreOffice macro security set to Very high in $f" } }
     }
 }
 
@@ -543,6 +600,111 @@ function Set-ChromePrefs($Path) {
         if (-not (Test-Path "$Path.cp-backup")) { Copy-Item -LiteralPath $Path "$Path.cp-backup" -Force }
         [IO.File]::WriteAllText($Path, $out, (New-Object Text.UTF8Encoding($false))); $true
     } catch { $false }
+}
+
+# ---- Default user profile ----
+# C:\Users\Default\NTUSER.DAT is copied into every account at its first sign-in. Loaded under HKU for a moment, then unloaded.
+function Invoke-ExtraDefaultHive([scriptblock]$Do) {
+    $hive = "$env:SystemDrive\Users\Default\NTUSER.DAT"; $m = 'HKU\CP_DefaultProfile'
+    if (-not (Test-Path -LiteralPath $hive)) { return }
+    $o = & reg.exe load $m $hive 2>&1; if ($LASTEXITCODE) { throw "could not load the Default profile hive: $o" }
+    try { & $Do 'Registry::HKEY_USERS\CP_DefaultProfile' }
+    finally {   # the registry provider keeps handles until they are collected; unload fails while one is open
+        for ($i = 0; $i -lt 5; $i++) { [gc]::Collect(); [gc]::WaitForPendingFinalizers(); & reg.exe unload $m 2>&1 | Out-Null; if (-not $LASTEXITCODE) { break }; Start-Sleep 1 }
+    }
+}
+function Get-ExtraDefaultProfile($Root) {
+    foreach ($rk in 'Run', 'RunOnce') {
+        $p = Get-ItemProperty "$Root\Software\Microsoft\Windows\CurrentVersion\$rk" -ErrorAction SilentlyContinue; if (-not $p) { continue }
+        foreach ($v in $p.PSObject.Properties | Where-Object { $_.Name -notmatch '^PS' }) {
+            if ($v.Name -eq 'OneDriveSetup' -and "$($v.Value)" -match '(?i)\\(System32|SysWOW64)\\OneDriveSetup\.exe') { continue }   # Windows' own first-sign-in entry
+            [pscustomobject]@{ Key = "Software\Microsoft\Windows\CurrentVersion\$rk"; Name = $v.Name; Value = "$($v.Value)"; Kind = 'run' }
+        }
+    }
+    # settings that are unsafe when set like this (absent = the safe Windows default)
+    foreach ($w in @(@('Software\Microsoft\Windows\CurrentVersion\Policies\Attachments', 'SaveZoneInformation', '^1$'),
+                     @('Software\Policies\Microsoft\Windows\Installer', 'AlwaysInstallElevated', '^[1-9]'),
+                     @('Software\Microsoft\Windows NT\CurrentVersion\Winlogon', 'Shell', '.'),
+                     @('Software\Microsoft\Windows\CurrentVersion\Policies\System', 'DisableTaskMgr', '^[1-9]'),
+                     @('Software\Microsoft\Windows\CurrentVersion\Policies\Associations', 'LowRiskFileTypes', '(?i)\.(exe|bat|cmd|ps1|vbs|js|scr|msi)\b'))) {
+        $v = (Get-ItemProperty "$Root\$($w[0])" -ErrorAction SilentlyContinue).($w[1])
+        if ($null -ne $v -and "$v" -match $w[2]) { [pscustomobject]@{ Key = $w[0]; Name = $w[1]; Value = "$v"; Kind = 'setting' } }
+    }
+}
+# The program a command line starts: the quoted part, or everything up to the first program extension.
+function Get-ExtraCommandFile([string]$Cmd) {
+    $c = [Environment]::ExpandEnvironmentVariables("$Cmd".Trim())
+    if ($c -match '^"([^"]+)"') { return $Matches[1] }
+    if ($c -match '(?i)^(.+?\.(exe|com|cmd|bat|ps1|vbs|js|dll|scr))(\s|$)') { return $Matches[1] }
+    ($c -split '\s+')[0]
+}
+
+# ---- Scheduled tasks with a COM handler action ----
+# The task host loads the class's DLL. Windows' own handlers live in the Windows folder or Program Files; a handler
+# DLL anywhere else is a persistence trick, often in a hidden task under \Microsoft\ where nobody looks.
+function Get-ExtraComTasks {
+    $svc = New-Object -ComObject Schedule.Service; $svc.Connect()
+    $roots = (@($env:windir, $env:ProgramFiles, ${env:ProgramFiles(x86)}) | Where-Object { $_ } | ForEach-Object { [regex]::Escape($_) }) -join '|'
+    $trusted = "(?i)^($roots)\\"
+    $todo = New-Object System.Collections.Generic.Queue[object]; $todo.Enqueue($svc.GetFolder('\'))
+    while ($todo.Count) {
+        $f = $todo.Dequeue()
+        foreach ($sub in @($f.GetFolders(0))) { $todo.Enqueue($sub) }
+        foreach ($t in @($f.GetTasks(1))) {   # 1 = hidden tasks too
+            $def = try { $t.Definition } catch { $null }; if (-not $def) { continue }
+            foreach ($a in @($def.Actions)) {
+                if ($a.Type -ne 5) { continue }   # 5 = COM handler
+                $id = "$($a.ClassId)"; $dll = $null
+                foreach ($k in "HKLM:\SOFTWARE\Classes\CLSID\$id\InprocServer32", "HKLM:\SOFTWARE\WOW6432Node\Classes\CLSID\$id\InprocServer32") {
+                    $v = (Get-ItemProperty -LiteralPath $k -ErrorAction SilentlyContinue).'(default)'
+                    if ($v) { $dll = [Environment]::ExpandEnvironmentVariables("$v".Trim().Trim('"')); break }
+                }
+                if ($dll -and $dll -notmatch $trusted) { [pscustomobject]@{ Folder = $f.Path; Name = $t.Name; Path = $t.Path; ClassId = $id; Dll = $dll; Hidden = [bool]$def.Settings.Hidden } }
+            }
+        }
+    }
+}
+
+# ---- Firefox / Thunderbird preference files ----
+# Security prefs and their safe value ('>=N': at least N). A pref line in any of the files sets it; mozilla.cfg's
+# lockPref() also greys it out in the options page.
+$MozillaSafePrefs = @{
+    'security.tls.version.min' = '>=3'; 'security.OCSP.enabled' = '>=1'
+    'browser.safebrowsing.malware.enabled' = 'true'; 'browser.safebrowsing.phishing.enabled' = 'true'; 'browser.safebrowsing.downloads.enabled' = 'true'
+    'xpinstall.signatures.required' = 'true'; 'dom.disable_open_during_load' = 'true'; 'app.update.auto' = 'true'
+    'mailnews.message_display.disable_remote_image' = 'true'; 'mail.phishing.detection.enabled' = 'true'; 'mailnews.display.html_as' = '>=1'
+}
+$MozPrefLine = '^(\s*(?:user_pref|pref|lockPref|defaultPref|sticky_pref)\s*\(\s*"([^"]+)"\s*,\s*)(.*?)(\s*\)\s*;?\s*(?://.*)?)$'
+function Get-ExtraMozillaPrefFiles {
+    foreach ($d in "$env:ProgramFiles\Mozilla Firefox", "${env:ProgramFiles(x86)}\Mozilla Firefox", "$env:ProgramFiles\Mozilla Thunderbird", "${env:ProgramFiles(x86)}\Mozilla Thunderbird") {
+        if (-not (Test-Path -LiteralPath $d)) { continue }
+        Get-ChildItem -LiteralPath $d -Filter *.cfg -File -ErrorAction SilentlyContinue
+        foreach ($sub in 'defaults\pref', 'browser\defaults\preferences') { Get-ChildItem -LiteralPath (Join-Path $d $sub) -Filter *.js -File -ErrorAction SilentlyContinue }
+    }
+    Get-ChildItem 'C:\Users\*\AppData\Roaming\Thunderbird\Profiles\*\prefs.js', 'C:\Users\*\AppData\Roaming\Thunderbird\Profiles\*\user.js' -Force -ErrorAction SilentlyContinue
+}
+function Get-ExtraMozillaPrefs {
+    foreach ($f in Get-ExtraMozillaPrefFiles) {
+        $i = 0
+        foreach ($l in [IO.File]::ReadAllLines($f.FullName)) {
+            $i++; if ($l -notmatch $MozPrefLine) { continue }
+            $k = $Matches[2]; $v = $Matches[3].Trim(); $want = $MozillaSafePrefs[$k]; if (-not $want) { continue }
+            $val = $v.Trim('"')
+            $bad = if ($want -match '^>=(\d+)$') { $n = 0; -not ([int]::TryParse($val, [ref]$n) -and $n -ge [int]$Matches[1]) } else { $val -ne $want }
+            if ($bad) { [pscustomobject]@{ File = $f.FullName; Line = $i; Key = $k; Value = $v } }
+        }
+    }
+}
+
+# ---- LibreOffice ----
+# Each user's options are in registrymodifications.xcu. Macro security: 0 Low (runs every macro), 1 Medium, 2 High (default), 3 Very high.
+$LoMacroItem = '(<item oor:path="/org\.openoffice\.Office\.Common/Security/Scripting">\s*<prop oor:name="MacroSecurityLevel"[^>]*>\s*<value>)(\d+)(</value>)'
+function Get-ExtraLibreOfficeMacros {
+    foreach ($f in Get-ChildItem 'C:\Users\*\AppData\Roaming\LibreOffice\*\user\registrymodifications.xcu' -Force -ErrorAction SilentlyContinue) {
+        foreach ($m in [regex]::Matches([IO.File]::ReadAllText($f.FullName), $LoMacroItem)) {
+            if ([int]$m.Groups[2].Value -lt 2) { [pscustomobject]@{ File = $f.FullName; Level = [int]$m.Groups[2].Value } }
+        }
+    }
 }
 
 # All extra findings: name, label, the lines found (empty = nothing found). Read-only.

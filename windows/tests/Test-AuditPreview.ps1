@@ -265,8 +265,15 @@ if (-not (Test-Path "$pol.cp-backup") -or (Get-Item "$pol.cp-backup").Length -ne
 if (Remove-BadPolEntries @('Defender', 'Update') $pol) { throw 'policy file: second pass changed a clean file' }
 [IO.File]::WriteAllBytes($pol, ([byte[]](0x50, 0x52, 0x65, 0x67, 1, 0, 0, 0) + (New-PolEntry 'Software\Policies\Microsoft\Windows\WindowsUpdate\AU' 'NoAutoUpdate' 4 $zero)))
 if (@(Get-BadPolEntries @('Update') $pol).Count) { throw 'policy file: NoAutoUpdate = 0 (updates ON) was treated as bad' }
+# Security area: weakened settings (computer or user file) are found with their safe value; safe values are left alone.
+[IO.File]::WriteAllBytes($pol, ([byte[]](0x50, 0x52, 0x65, 0x67, 1, 0, 0, 0) + (New-PolEntry 'Software\Policies\Microsoft\Windows\Installer' 'AlwaysInstallElevated' 4 $one) +
+    (New-PolEntry 'Software\Policies\Microsoft\Windows\WinRM\Service' 'AllowUnencryptedTraffic' 4 $zero) + (New-PolEntry 'Software\Policies\Microsoft\Windows\WinRM\Client' 'AllowBasic' 4 $one) +
+    (New-PolEntry 'Software\Microsoft\Windows\CurrentVersion\Policies\Attachments' 'SaveZoneInformation' 4 $one)))
+$sec = @(Get-BadPolEntries 'Security' $pol)
+if (($sec | ForEach-Object { "$($_.Name)=$($_.Safe)" }) -join ',' -ne 'AlwaysInstallElevated=0,AllowBasic=0,SaveZoneInformation=2') { throw "policy file: security entries wrong: $(($sec | ForEach-Object { "$($_.Name)=$($_.Safe)" }) -join ',')" }
+if (@(Get-BadPolEntries 'Defender', 'Update' $pol).Count) { throw 'policy file: security entries reported under Defender/Update' }
 Remove-Item $polDir -Recurse -Force
-"policy file: Defender-off and updates-off entries removed, the rest byte-identical, original kept"
+"policy file: Defender-off and updates-off entries removed, the rest byte-identical, original kept; weakened security settings found"
 
 # Chrome profile settings: written into the JSON without losing other keys (case-different keys, big numbers, lists).
 $cd = Join-Path $env:TEMP 'cp-chrome-test'; New-Item -ItemType Directory -Force $cd | Out-Null; $pf = "$cd\Preferences"; Remove-Item "$pf*" -Force -ErrorAction SilentlyContinue

@@ -423,6 +423,7 @@ function Set-SecurityOptions {
         @('HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\WDigest', 'UseLogonCredential', 0, 'WDigest plaintext creds off'),
         @('HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager', 'SafeDllSearchMode', 1, 'Safe DLL search mode on'),
         @('HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Windows', 'RequireSignedAppInit_DLLs', 1, 'Only signed AppInit DLLs may load'),
+        @('HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Windows', 'LoadAppInit_DLLs', 0, 'AppInit DLL loading off (the Windows default)'),
         @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\PowerShell\ScriptBlockLogging', 'EnableScriptBlockLogging', 1, 'PowerShell script block logging on'),
         # WinRM (policy): no Basic auth, no unencrypted traffic, no stored RunAs credentials. Kerberos/Negotiate keep working,
         # so this is safe when the README needs WinRM.
@@ -548,6 +549,8 @@ function Set-SecurityOptions {
     if (Ask 'Disable SMB compression (ONLY if the README mentions it)?') {
         Set-Reg $srv DisableCompression 1 'SMB compression disabled'
     }
+    # Local Group Policy files (computer and user) re-apply what they hold at every refresh and would undo the settings above.
+    foreach ($pol in "$env:windir\System32\GroupPolicy\Machine\Registry.pol", "$env:windir\System32\GroupPolicy\User\Registry.pol") { [void](Remove-BadPolEntries 'Security' $pol) }
     Info 'Some options apply after reboot / re-login.'
     if ($IsDC -and (Get-Command Set-DcSecurity -ErrorAction SilentlyContinue)) { Head 'Domain controller security options'; Set-DcSecurity }
 }
@@ -657,26 +660,52 @@ function Read-PolFile($Path) {
     }
     $list
 }
-# Entries in the machine policy file that switch a protection off. $Area: 'Defender', 'Update' or both.
+# Entries in a policy file that switch a protection off. $Area: 'Defender', 'Update', 'Security' (any mix).
+# $Path: the computer file (default) or the user one, GroupPolicy\User\Registry.pol, which applies to every account.
+# 'Security' entries carry .Safe, the value the setting should have once the policy no longer forces it.
 function Get-BadPolEntries([string[]]$Area = @('Defender', 'Update'), $Path = "$env:windir\System32\GroupPolicy\Machine\Registry.pol") {
     if (-not (Test-Path -LiteralPath $Path)) { return }
+    # key (end of the path), value name, unsafe when the DWORD is (ne = not / eq = equal to) the number, safe value
+    $security = @(
+        @('\\Policies\\Microsoft\\Windows\\Installer$', '^AlwaysInstallElevated$', 'ne', 0, 0),
+        @('\\Policies\\Microsoft\\Windows\\WinRM\\(Service|Client)$', '^(AllowUnencryptedTraffic|AllowBasic)$', 'ne', 0, 0),
+        @('\\Policies\\Microsoft\\Windows NT\\Terminal Services$', '^UserAuthentication$', 'eq', 0, 1),
+        @('\\Windows\\CurrentVersion\\Policies\\System$', '^EnableLUA$', 'eq', 0, 1),
+        @('\\Windows\\CurrentVersion\\Policies\\System$', '^LocalAccountTokenFilterPolicy$', 'ne', 0, 0),
+        @('\\Windows\\CurrentVersion\\Policies\\Attachments$', '^SaveZoneInformation$', 'eq', 1, 2),
+        @('\\Policies\\Microsoft\\Windows\\System$', '^EnableSmartScreen$', 'eq', 0, 1),
+        @('\\Policies\\Microsoft\\WindowsFirewall\\\w+Profile$', '^EnableFirewall$', 'eq', 0, 1))
     foreach ($e in (Read-PolFile $Path)) {
         $dw = if ($e.Type -eq 4 -and $e.Data.Length -ge 4) { [BitConverter]::ToInt32($e.Data, 0) } else { $null }
         if ('Defender' -in $Area -and $e.Key -match '(?i)\\Policies\\Microsoft\\Windows Defender(\\|$)' -and (($e.Name -match '(?i)^Disable' -and $dw -ne 0) -or $e.Key -match '(?i)\\Exclusions(\\|$)')) { $e }
         elseif ('Update' -in $Area -and $e.Key -match '(?i)\\WindowsUpdate\\AU$' -and (($e.Name -eq 'NoAutoUpdate' -and $dw -ne 0) -or $e.Name -like '`*`*del.*')) { $e }
         elseif ('Update' -in $Area -and $e.Key -match '(?i)\\Policies\\Microsoft\\Windows\\WindowsUpdate$' -and $e.Name -match '(?i)^(DisableWindowsUpdateAccess|SetDisableUXWUAccess|DoNotConnectToWindowsUpdateInternetLocations)$' -and $dw -ne 0) { $e }
+        elseif ('Security' -in $Area -and $null -ne $dw) {
+            foreach ($r in $security) {
+                if ($e.Key -match "(?i)$($r[0])" -and $e.Name -match "(?i)$($r[1])" -and (($r[2] -eq 'ne' -and $dw -ne $r[3]) -or ($r[2] -eq 'eq' -and $dw -eq $r[3]))) {
+                    $e | Add-Member -NotePropertyName Safe -NotePropertyValue $r[4] -Force; $e; break
+                }
+            }
+        }
     }
 }
 function Remove-BadPolEntries([string[]]$Area = @('Defender', 'Update'), $Path = "$env:windir\System32\GroupPolicy\Machine\Registry.pol") {
     $bad = @(try { Get-BadPolEntries $Area $Path } catch { Warn "Local Group Policy file: $($_.Exception.Message) - check gpedit.msc by hand"; @() })
     if (-not $bad) { return $false }
+    $user = $Path -match '(?i)\\User\\Registry\.pol$'
     $keep = @(Read-PolFile $Path | Where-Object { $x = $_; -not ($bad | Where-Object { $_.Key -eq $x.Key -and $_.Name -eq $x.Name }) })
     if (-not (Test-Path "$Path.cp-backup")) { Copy-Item -LiteralPath $Path "$Path.cp-backup" -Force }   # the original shows what was planted
     $ms = New-Object IO.MemoryStream; $ms.Write([byte[]](0x50, 0x52, 0x65, 0x67, 1, 0, 0, 0), 0, 8)
     foreach ($e in $keep) { $ms.Write($e.Raw, 0, $e.Raw.Length) }
     [IO.File]::WriteAllBytes($Path, $ms.ToArray())
-    foreach ($e in $bad) { Ok "Local Group Policy file: removed $($e.Key -replace '^.*\\Policies\\', '')\$($e.Name) (it switched a protection off at every policy refresh)" }
-    gpupdate /target:computer /force | Out-Null
+    $scope = if ($user) { 'user' } else { 'computer' }
+    foreach ($e in $bad) { Ok "Local Group Policy file ($scope): removed $($e.Key -replace '^.*\\Policies\\', '')\$($e.Name) (it switched a protection off at every policy refresh)" }
+    gpupdate /target:$scope /force | Out-Null
+    # The policy no longer forces these: give each setting its safe value where the policy had applied it.
+    foreach ($e in @($bad | Where-Object { $null -ne $_.Safe })) {
+        $roots = if ($user) { @(Get-ChildItem Registry::HKEY_USERS -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -match '^S-1-5-21-[\d-]+$' } | ForEach-Object { "Registry::$($_.Name)" }) } else { @('HKLM:') }
+        foreach ($r in $roots) { if (Test-Path "$r\$($e.Key)") { Set-ItemProperty "$r\$($e.Key)" $e.Name $e.Safe -Type DWord -ErrorAction SilentlyContinue } }
+    }
     $true
 }
 
@@ -2544,7 +2573,7 @@ function Invoke-FinalCheck {
     foreach ($sh in @($Cfg.Shares)) { if ($sh.Name -and -not (Get-SmbShare -Name $sh.Name -ErrorAction SilentlyContinue)) { Warn "README share $($sh.Name) does not exist" } }
     foreach ($n in @($Cfg.Admins) + @($Cfg.Users)) { if ($n -and -not $IsDC -and -not (Get-LocalUser -Name $n -ErrorAction SilentlyContinue)) { Warn "README account $n does not exist" } }
     if ($IsDC -and (Get-Command Test-DcHealth -ErrorAction SilentlyContinue)) { Test-DcHealth }
-    $pol = @(try { Get-BadPolEntries } catch { })
+    $pol = @(foreach ($pf in "$env:windir\System32\GroupPolicy\Machine\Registry.pol", "$env:windir\System32\GroupPolicy\User\Registry.pol") { try { Get-BadPolEntries 'Defender', 'Update', 'Security' $pf } catch { } })
     if ($pol) { Warn "Local Group Policy file still switches a protection off: $(($pol | ForEach-Object { $_.Name }) -join ', ') - gpedit.msc > set those policies to Not Configured" }
     $ep = @(Get-ExploitProtectionOff); if ($ep) { Warn "Exploit protection still off system-wide: $($ep -join ', ')" }
     # A README that says 'keep Windows up to date' is scored on the patch level; this shows how far behind the image is.
