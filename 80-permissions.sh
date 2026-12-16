@@ -28,6 +28,22 @@ check_file /etc/crontab  644 root root   "$STD"
 [[ -f /etc/ssh/sshd_config ]] && check_file /etc/ssh/sshd_config 644 root root "$STD"
 for k in /etc/ssh/ssh_host_*_key; do [[ -f $k ]] && check_file "$k" 600 root root "$STD"; done
 
+section "Readable copies of the password hashes"
+# A copy of /etc/shadow left where any user can read it (a backup, a cache file): every hash can be cracked offline.
+# Searched in the usual hiding places; the real /etc/shadow, gshadow and their - backups are handled above.
+nsc=0
+while IFS= read -r -d '' f; do
+  case $f in /etc/shadow|/etc/shadow-|/etc/gshadow|/etc/gshadow-) continue ;; esac
+  is_protected_path "$f" && continue
+  (( $(grep -cE '^[a-z_][a-z0-9_.-]*:\$(1|2[aby]|5|6|y|gy|7)\$' "$f" 2>/dev/null) >= 2 )) || continue
+  nsc=$((nsc+1))
+  if [[ ${SHADOW_COPY_FIX,,} == no ]]; then report "world-readable copy of the password hashes: $f ($(stat -c %A "$f"))"; continue; fi
+  if ! is_apply; then would "delete the world-readable copy of the password hashes $f ($(stat -c %A "$f"))"
+  elif forensics_gate "delete $f"; then backup_file "$f"; fix "delete the world-readable copy of the password hashes $f (copy in the backup folder, root-only)" rm -f -- "$f"; fi
+done < <(timeout 300 find /etc /home /root /tmp /var/tmp /var/backups /var/cache /var/lib /var/www /srv /opt /usr/local /var/mail /var/spool -xdev \
+          -type f -perm -004 -size -1M ! -path '/var/lib/dpkg/*' ! -path '/var/cache/apt/*' -print0 2>/dev/null)
+(( nsc )) || ok "no readable copy of the password hashes found"
+
 section "World-writable files in system directories"
 n=0
 while IFS= read -r -d '' f; do

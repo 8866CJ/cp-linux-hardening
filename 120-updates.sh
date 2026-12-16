@@ -56,6 +56,15 @@ for l in "${SRC[@]}"; do
     *) report "third-party package source (is it in the README?): $l" ;;
   esac
 done
+# A source that switches off apt's signature check (trusted=yes / allow-insecure) and is not an official mirror:
+# commented out. It lets anyone who controls that host install packages. Option PERSIST_FIX.
+while IFS= read -r -d '' f; do
+  grep -Eq '^[[:space:]]*deb.*\[[^]]*(trusted=yes|allow-insecure=yes)' "$f" || continue
+  grep -E '^[[:space:]]*deb.*\[[^]]*(trusted=yes|allow-insecure=yes)' "$f" | grep -Eq 'debian\.org|ubuntu\.com|linuxmint\.com' && continue
+  if [[ ${PERSIST_FIX,,} == no ]]; then report "$f: package source with apt's checks turned off"; continue; fi
+  src_off() { backup_file "$1"; sed -E -i 's/^([[:space:]]*deb.*\[[^]]*(trusted=yes|allow-insecure=yes).*)$/# disabled by cp scripts: \1/' "$1"; }
+  fix "$f: comment out the package source with apt's signature checks turned off (trusted=yes)" src_off "$f"
+done < <(find /etc/apt/sources.list /etc/apt/sources.list.d -maxdepth 1 -type f -name '*.list' -print0 2>/dev/null)
 
 section "Install updates"
 if ! is_apply; then

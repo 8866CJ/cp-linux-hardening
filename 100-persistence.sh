@@ -20,6 +20,14 @@ remove_backdoor() {
   return 0
 }
 
+# comment_matching FILE ERE: comment out every active line matching ERE (backup first).
+comment_matching() {
+  local f=$1 re=$2 t; t=$(mktemp) || return 1
+  CP_RE=$re awk '$0 !~ /^[[:space:]]*#/ && $0 ~ ENVIRON["CP_RE"] { print "# disabled by cp scripts: " $0; next } { print }' "$f" >"$t" &&
+    { backup_file "$f"; cat "$t" >"$f"; rm -f "$t"; }
+}
+# Listener / reverse-shell lines in start-up files (rc.local, shell rc files). PERSIST_FIX; scored on practice images.
+LISTEN_RE='(^|[^[:alnum:]_])(nc(\.traditional|\.openbsd)?|ncat|netcat|socat)[[:space:]][^#]*(-l|-e|exec:|tcp-listen)|/dev/(tcp|udp)/|bash -i|sh -i'
 remove_unit() { # unit unit-file [timer-file]
   local u=$1 uf=$2 tf=${3:-}
   [[ -n $tf && -f $tf ]] && { systemctl disable --now "${u%.service}.timer"; backup_file "$tf"; rm -f "$tf"; }
@@ -125,6 +133,10 @@ done < <(find /etc/systemd/system /usr/local/lib/systemd /home/*/.config/systemd
 section "rc.local, init scripts, autostart (report only)"
 if [[ -f /etc/rc.local ]]; then
   while IFS= read -r l; do report "/etc/rc.local runs: $l"; done < <(grep -Ev '^[[:space:]]*(#|$|exit 0)' /etc/rc.local)
+  if grep -Eq "$LISTEN_RE" /etc/rc.local && [[ ${PERSIST_FIX,,} != no ]]; then
+    if ! is_apply; then would "comment out the listener/shell lines in /etc/rc.local"
+    elif forensics_gate "edit /etc/rc.local"; then fix "comment out the listener/shell lines in /etc/rc.local" comment_matching /etc/rc.local "$LISTEN_RE"; fi
+  fi
 fi
 for f in /etc/init.d/* /etc/xdg/autostart/* /etc/profile.d/* /etc/update-motd.d/*; do
   [[ -f $f ]] || continue
@@ -148,6 +160,20 @@ for f in "${RC[@]}"; do
   while IFS= read -r l; do report "$f: alias replaces a core command: $l"; done < <(
     grep -En '^[[:space:]]*alias[[:space:]]+(sudo|su|ssh|passwd|cd|cat|ps|ss|netstat|who|w|id|apt|apt-get|systemctl|ufw|nano|vi|vim|rm|find)=' "$f")
   while IFS= read -r l; do report "$f: PATH starts somewhere unusual: $l"; done < <(grep -En '^[[:space:]]*(export[[:space:]]+)?PATH=["'\'']?(/tmp|/var/tmp|/dev/shm|\.[:/])' "$f")
+  [[ ${PERSIST_FIX,,} == no ]] && continue
+  is_protected_path "$f" && continue
+  HIJACK_RE='^[[:space:]]*alias[[:space:]]+(sudo|su|passwd|ssh)=|^[[:space:]]*(export[[:space:]]+)?PATH=["'"'"']?(/tmp|/var/tmp|/dev/shm|/[^:$]*/\.[^/:]+)'
+  # A profile.d script from no package that hijacks sudo/su or puts a temp/hidden directory first in PATH:
+  # removed whole (a copy is kept in the backup folder). Elsewhere only the offending lines are commented out.
+  if [[ $f == /etc/profile.d/* ]] && ! owned "$f" && grep -Eq "$HIJACK_RE" "$f"; then
+    if ! is_apply; then would "remove $f (from no package; hijacks sudo/su or PATH)"
+    elif forensics_gate "remove $f"; then backup_file "$f"; fix "remove $f (from no package; hijacks sudo/su or PATH; copy in the backup folder)" rm -f -- "$f"; fi
+    continue
+  fi
+  if grep -Eq "$LISTEN_RE|$HIJACK_RE" "$f"; then
+    if ! is_apply; then would "$f: comment out listener / sudo-alias / PATH-hijack lines"
+    elif forensics_gate "edit $f"; then fix "$f: comment out listener / sudo-alias / PATH-hijack lines" comment_matching "$f" "$LISTEN_RE|$HIJACK_RE"; fi
+  fi
 done
 
 section "Netcat listeners still running after the cron clean-up"
@@ -164,7 +190,37 @@ done < <(ss -H -tulnp 2>/dev/null)
 (( left )) || ok "no netcat listener is running"
 
 section "Other persistence spots (report only)"
-if [[ -s /etc/ld.so.preload ]]; then report "/etc/ld.so.preload is not empty (libraries forced into every program): $(tr '\n' ' ' </etc/ld.so.preload)"; fi
+if [[ -s /etc/ld.so.preload ]]; then
+  report "/etc/ld.so.preload is not empty (libraries forced into every program): $(tr '\n' ' ' </etc/ld.so.preload)"
+  # Entries that no package installed are a rootkit/hijack pattern: removed (and the file, once empty).
+  mapfile -t pre < <(grep -Ev '^[[:space:]]*(#|$)' /etc/ld.so.preload | tr ' :' '\n\n' | grep -v '^$')
+  bad=(); for l in "${pre[@]}"; do owned "$l" || bad+=("$l"); done
+  if (( ${#bad[@]} )) && [[ ${PERSIST_FIX,,} != no ]]; then
+    preload_clean() {
+      backup_file /etc/ld.so.preload
+      local b; for b in "$@"; do grep -vF -- "$b" /etc/ld.so.preload >/etc/ld.so.preload.cp-new; cat /etc/ld.so.preload.cp-new >/etc/ld.so.preload; done
+      rm -f /etc/ld.so.preload.cp-new
+      grep -Eq '^[[:space:]]*[^#[:space:]]' /etc/ld.so.preload || rm -f /etc/ld.so.preload
+    }
+    if ! is_apply; then would "remove from /etc/ld.so.preload (no package installed them): ${bad[*]}"
+    elif forensics_gate "edit /etc/ld.so.preload"; then fix "remove from /etc/ld.so.preload (no package installed them): ${bad[*]}" preload_clean "${bad[@]}"; fi
+  fi
+fi
+# pam_exec running a program that no package installed: commented out (validated by pam_sane).
+for f in /etc/pam.d/*; do
+  [[ -f $f ]] || continue
+  while IFS= read -r l; do
+    prog=$(grep -oE 'pam_exec\.so.*' <<<"$l" | tr ' ' '\n' | grep -m1 '^/')
+    [[ -n $prog ]] || continue
+    owned "$prog" && continue
+    report "$f runs $prog through pam_exec (belongs to no package): $l"
+    [[ ${PERSIST_FIX,,} == no ]] && continue
+    if ! is_apply; then would "$f: comment out the pam_exec line for $prog"
+    elif forensics_gate "edit $f"; then
+      fix "$f: comment out the pam_exec line for $prog" safe_sed "$f" pam_sane "\\|^[^#]*pam_exec\\.so.*$(sed 's/[][\.|*^$/]/\\&/g' <<<"$prog")| s|^|# disabled by cp scripts: |"
+    fi
+  done < <(grep -E '^[^#]*pam_exec\.so' "$f")
+done
 for f in /root/.ssh/authorized_keys /home/*/.ssh/authorized_keys /home/*/.ssh/authorized_keys2; do
   [[ -s $f ]] && report "SSH keys allowed in $f: $(grep -cv '^[[:space:]]*\(#\|$\)' "$f") key(s) - does the README mention them?"
 done

@@ -118,6 +118,12 @@ CP_CAT="BROWSER"
 section "Firefox (report only)"
 for f in /etc/firefox/policies/policies.json /usr/lib/firefox/distribution/policies.json; do
   [[ -f $f ]] && { report "Firefox policy file exists: $f - read it for odd settings (proxies, disabled updates, homepages)"; sed 's/^/      /' "$f" | head -40 | tee -a "$CP_LOG"; }
+  # A policies.json that no package installed (Debian's firefox-esr ships none in /etc/firefox) was planted: moved
+  # to the backup folder so Firefox's own secure defaults apply. Option PERSIST_FIX.
+  if [[ -f $f && ${PERSIST_FIX,,} != no ]] && ! is_pkg_file "$f" && ! is_protected_path "$f"; then
+    if ! is_apply; then would "remove $f (Firefox policy file from no package)"
+    else backup_file "$f"; fix "remove $f (Firefox policy file from no package; copy in the backup folder)" rm -f -- "$f"; fi
+  fi
 done
 report "Firefox settings are per user and are done in the browser: Settings > Privacy & Security (block pop-ups, warn on add-on installs, block dangerous downloads, HTTPS-only). No key has scored these yet."
 snap list firefox >/dev/null 2>&1 && report "Firefox is installed as a snap. The CP17 README required the Mozilla PPA version instead - read the README before changing anything"
