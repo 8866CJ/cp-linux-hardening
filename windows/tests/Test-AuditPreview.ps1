@@ -10,7 +10,7 @@ $fns = 'Test-Suspect', 'Get-RunEntries', 'Test-SuspectRun', 'Test-SuspectTask', 
        'Get-ScoredStart', 'Read-PolFile', 'Get-BadPolEntries', 'Remove-BadPolEntries', 'Get-ExploitProtectionOff', 'Get-BootNx', 'Set-ExploitProtection', 'Test-CredentialLines'
 $vars = 'SuspectCmd', 'TrustedExe', 'RunKeys', 'WmiDefault', 'MediaExt', 'ImageExt', 'SuspectName', 'SuspectExt', 'NotScanned',
         'ToolFilePattern', 'TextExt', 'SensitivePattern', 'SensitiveName', 'BadSoftware', 'GamePattern', 'RemoteToolPattern', 'Desired',
-        'RmmPattern', 'LaunchTrusted', 'ScriptExtRx', 'ServiceKeep', 'GoodServices', 'BadServices', 'CodeExt', 'script:SigCache'
+        'RmmPattern', 'LaunchTrusted', 'ScriptExtRx', 'ServiceKeep', 'GoodServices', 'BadServices', 'CodeExt', 'script:SigCache', 'CredLineRe'
 foreach ($a in $ast.EndBlock.Statements) {
     if ($a -is [System.Management.Automation.Language.AssignmentStatementAst] -and $a.Left.VariablePath.UserPath -in $vars) { . ([scriptblock]::Create($a.Extent.Text)) }
     if ($a -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $a.Name -in $fns) { . ([scriptblock]::Create($a.Extent.Text)) }
@@ -235,6 +235,7 @@ Remove-Item $fq -Recurse -Force
 $acc = 'hhogan', 'tstark'
 if (-not (Test-CredentialLines @('AFA.INTERNAL\hhogan:security1') $acc)) { throw 'credential dump: spray output DOMAIN\user:password missed' }
 if (-not (Test-CredentialLines @('', 'tstark:Afa!7e31608be0a7Zq7#') $acc)) { throw 'credential dump: user:password log missed' }
+if (-not (Test-CredentialLines @('[+] AFA.INTERNAL\hhogan:security1') $acc)) { throw 'credential dump: "[+] DOMAIN\user:password" spray hit missed' }
 if (Test-CredentialLines @('Version:1.2', 'LastRun: 2026-12-11', 'host=hhogan-pc') $acc) { throw 'credential dump: ordinary key:value lines flagged' }
 "credential dump: spray output and password logs found, ordinary config lines left alone"
 

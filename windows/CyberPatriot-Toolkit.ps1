@@ -1374,6 +1374,14 @@ function Resolve-QuestionPath($t) {
 # Shares other than Windows' own (C$, ADMIN$, IPC$, print$).
 function Get-NonDefaultShares { @(Get-SmbShare -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch '^([A-Z]\$|ADMIN\$|IPC\$|print\$)$' -and $_.Path }) }
 function Get-AutoAnswer($Question) {
+    # "Someone tried one password against every account ... which user's password did the tool guess?": the account in
+    # the tool's output (DOMAIN\user:password), from the same scan the run quarantines (Get-CredentialDumps).
+    # Output-named files first (valid, found, cracked, result); only when exactly one account is named.
+    if ($Question -match '(?i)\b(guess(ed|es)?|spray(ed|ing)?|brute|crack(ed)?|tried (one|a|the same|every|a common) password)' -and $Question -match '(?i)\b(user|account|username)') {
+        $hits = @(Get-CredentialDumps | ForEach-Object { [pscustomobject]@{ Name = $_.File.Name; User = ([regex]::Match($_.Line, $CredLineRe)).Groups[1].Value } } | Where-Object User)
+        $pref = @($hits | Where-Object { $_.Name -match '(?i)valid|found|success|crack|hit|result|output|\.out$|cred|pwn|owned' })
+        foreach ($set in @(, $pref) + @(, $hits)) { $u = @($set | ForEach-Object User | Sort-Object -Unique); if ($u.Count -eq 1) { return $u[0] } }
+    }
     # "The absolute path of the directory being shared" / "the share name": only when exactly one extra share exists.
     # Not when the share is only where a file to hash/decode lives.
     if ($Question -match '(?i)\bshar(e|ed|ing)\b' -and $Question -notmatch '(?i)hash|\bsum\b|sha-?\d|md5|ripemd|decod|encod|base64|\bhex\b|\bowner\b') {
@@ -1961,8 +1969,10 @@ function Get-AccountNames {
     # built-in names also turn up in ordinary logs ("Administrator: ..."), so only people's accounts count
     @($n | Where-Object { $_ -and $_ -notmatch '^(administrator|guest|defaultaccount|wdagutilityaccount|krbtgt)$' } | ForEach-Object { $_.ToLower() } | Sort-Object -Unique)
 }
+# user part (after an optional DOMAIN\ and a tool's "[+] " success mark), a separator, then something
+$CredLineRe = '^(?:\[\+\]\s*)?(?:[\w.-]+\\)?([\w.$-]+)\s*[:;,|\t]\s*\S+'
 function Test-CredentialLines([string[]]$Lines, [string[]]$Accounts) {
-    foreach ($l in $Lines) { if ("$l".Trim() -match '^(?:[\w.-]+\\)?([\w.$-]+)\s*[:;,|\t]\s*\S+' -and $Matches[1].ToLower() -in $Accounts) { return "$l".Trim() } }
+    foreach ($l in $Lines) { if ("$l".Trim() -match $CredLineRe -and $Matches[1].ToLower() -in $Accounts) { return "$l".Trim() } }
 }
 function Get-CredentialDumps {
     $acc = Get-AccountNames; if (-not $acc) { return }

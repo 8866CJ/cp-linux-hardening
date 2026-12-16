@@ -60,6 +60,32 @@ function Show-Decoded($s) {
     if ($s -match '^[01]{8}( [01]{8})+$') { W "    binary -> $(-join ($s -split ' ' | ForEach-Object { [char][Convert]::ToByte($_, 2) }))" }
 }
 
+# Same as Get-AccountNames / Test-CredentialLines / Get-CredentialDumps in CyberPatriot-Toolkit.ps1 (this script runs on its own):
+# the run quarantines exactly the files listed here.
+$IsDC = (Get-CimInstance Win32_OperatingSystem).ProductType -eq 2
+$TextExt = 'txt', 'csv', 'tsv', 'log', 'ini', 'cfg', 'conf', 'xml', 'json', 'yml', 'yaml', 'md', 'rtf', 'bak', 'old', 'sql'
+$CredDumpRoots = 'C:\ProgramData', 'C:\Users\Public', 'C:\Windows\Temp', 'C:\PerfLogs'
+$CredDumpTop = 'C:\', 'C:\Windows', 'C:\Windows\System32', 'C:\Windows\SysWOW64'
+$CredLineRe = '^(?:\[\+\]\s*)?(?:[\w.-]+\\)?([\w.$-]+)\s*[:;,|\t]\s*\S+'
+function Get-AccountNames {
+    $n = @(Get-LocalUser -ErrorAction SilentlyContinue | ForEach-Object Name)
+    if ($IsDC) { $n += @(Get-ADUser -Filter * -ErrorAction SilentlyContinue | ForEach-Object SamAccountName) }
+    # built-in names also turn up in ordinary logs ("Administrator: ..."), so only people's accounts count
+    @($n | Where-Object { $_ -and $_ -notmatch '^(administrator|guest|defaultaccount|wdagutilityaccount|krbtgt)$' } | ForEach-Object { $_.ToLower() } | Sort-Object -Unique)
+}
+function Test-CredentialLines([string[]]$Lines, [string[]]$Accounts) {
+    foreach ($l in $Lines) { if ("$l".Trim() -match $CredLineRe -and $Matches[1].ToLower() -in $Accounts) { return "$l".Trim() } }
+}
+function Get-CredentialDumps {
+    $acc = Get-AccountNames; if (-not $acc) { return }
+    $files = @($CredDumpRoots | Where-Object { Test-Path $_ } | ForEach-Object { Get-ChildItem -LiteralPath $_ -Recurse -File -Force -ErrorAction SilentlyContinue }) +
+             @($CredDumpTop | ForEach-Object { Get-ChildItem -LiteralPath $_ -File -Force -ErrorAction SilentlyContinue })
+    $files | Where-Object { $_.Length -gt 0 -and $_.Length -lt 1MB -and $_.Extension.TrimStart('.').ToLower() -in ($TextExt + 'dat', 'out', '') -and
+                            $_.FullName -notmatch '\\ProgramData\\(Microsoft|Package Cache|regid\.|USOShared|USOPrivate|ssh\\)|CyberPatriot|CCSClient|Bluefire|cp-quarantine|cp-log-' } |
+        ForEach-Object { $l = Test-CredentialLines @(Get-Content -LiteralPath $_.FullName -TotalCount 200 -ErrorAction SilentlyContinue) $acc
+                         if ($l) { [pscustomobject]@{ File = $_; Line = $l } } }
+}
+
 # Same as Get-QuestionText in CyberPatriot-Toolkit.ps1 (this script runs on its own).
 # The question without its ANSWER lines and without example text (CyberPatriot files show an example answer, e.g.
 # "EXAMPLE: C:\Windows\System32\cmd.exe" - its path, hash or encoded string must not be solved instead of the real one).
@@ -248,6 +274,10 @@ Get-CimInstance Win32_Service | Where-Object { $_.PathName -and $_.PathName -not
     ForEach-Object { W "  $($_.Name) [$($_.State)/$($_.StartMode)] $($_.PathName)" }
 W 'Listening TCP ports:'
 Get-NetTCPConnection -State Listen | Sort-Object LocalPort -Unique | ForEach-Object { $p = Get-Process -Id $_.OwningProcess; W ("  {0,-6} {1,-20} {2}" -f $_.LocalPort, $p.ProcessName, $p.Path) }
+W 'Account:password lines outside the user folders (spray / brute-force output, password logs) - the account is often a forensics answer:'
+Say 'looking for account:password lines'
+foreach ($h in @(Get-CredentialDumps)) { W "  $($h.File.FullName)  ->  account $(([regex]::Match($h.Line, $CredLineRe)).Groups[1].Value)  ($($h.Line))" }
+W ''
 W 'Files changed in the last 14 days (outside Windows, Program Files, AppData):'
 Say 'checking recently changed files'
 @(Get-AllFiles) -notmatch '\\(Program Files[^\\]*|ProgramData|Recovery)\\|\\AppData\\|\\Users\\(All Users|Default)\\|Forensics-Report|cp-log-|cp-linux-hardening' | ForEach-Object { Get-Item -LiteralPath $_ -Force } |
