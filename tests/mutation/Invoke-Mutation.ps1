@@ -26,6 +26,11 @@ param(
     [switch]$List
 )
 $Toolkit = (Resolve-Path $Toolkit).Path
+# Windows PowerShell started from PowerShell 7 inherits 7's module path and then cannot load its own modules
+# ('Microsoft.PowerShell.Security could not be loaded'): give children the Windows PowerShell 5.1 path.
+if ($Shell -like 'powershell*' -and $IsWindows) {
+    $env:PSModulePath = (@("$env:USERPROFILE\Documents\WindowsPowerShell\Modules", [Environment]::GetEnvironmentVariable('PSModulePath', 'Machine')) | Where-Object { $_ }) -join ';'
+}
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $Functions = 'Use-CpConfig', 'Test-CpConfig', 'Protect-Service', 'Test-SharingNeeded', 'CanDestroy', 'Test-Required', 'Test-RemoveListed', 'Get-ProgramVerdict', 'Remove-BadSoftware',
     'Uninstall-App', 'Test-KeptPath', 'Get-BadFileHits', 'Test-AutoDeleteFile', 'Find-BadFiles', 'Invoke-UserAudit', 'Sync-Group', 'Set-Services', 'Set-ForensicsAnswers', 'Get-ScoredStart',
