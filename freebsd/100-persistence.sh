@@ -248,6 +248,82 @@ done
 etc_status /etc/profile; [[ $ES == modified || $ES == newer ]] && info "/etc/profile differs from stock ($ES); compare: diff $STOCK/etc/profile /etc/profile"
 
 # ---------- keys, preloads, hosts, temp ----------
+section "Programs from no package run by cron.d files, mail aliases and the console (HOOK_FIX)"
+# A root cron.d line every ten minutes, or a mail alias "|/path" (sendmail runs the program for every message to
+# that address), keeps an attacker's program running after its account is gone. Lines that run a program installed
+# by no package are commented out (README-protected paths are kept). Option HOOK_FIX.
+progs_in() { grep -oE '(^|[[:space:]"=+(;|-])/[A-Za-z0-9._/-]+' <<<"$1" | sed -E 's/^[[:space:]"=+(;|-]//' | sort -u; }
+unowned_prog() { local p; while read -r p; do [[ -n $p && -f $p ]] && ! is_pkg_file "$p" && ! is_protected_path "$p" && { echo "$p"; return 0; }; done < <(progs_in "$1"); return 1; }
+hook_comment() { # file prefix: comment out active lines that run a program from no package
+  local f=$1 pre=${2:-#} t l; t=$(mktemp) || return 1
+  [[ -n $(ls -ol "$f" 2>/dev/null | awk '$5 ~ /schg|uchg|sappnd|uappnd/') ]] && chflags noschg,nouchg,nosappnd,nouappnd "$f"
+  backup_file "$f"
+  while IFS= read -r l || [[ -n $l ]]; do
+    if [[ ! $l =~ ^[[:space:]]*# && -n ${l//[[:space:]]/} ]] && unowned_prog "$l" >/dev/null; then echo "$pre disabled by cp scripts: $l"; else echo "$l"; fi
+  done <"$f" >"$t" && cat "$t" >"$f"; rm -f "$t"
+}
+nhk=0
+for f in /etc/cron.d/* /usr/local/etc/cron.d/* /etc/crontab; do
+  [[ -f $f ]] || continue
+  is_protected_path "$f" && continue
+  while IFS= read -r l; do
+    p=$(unowned_prog "$l") || continue
+    nhk=$((nhk+1))
+    if [[ ${HOOK_FIX,,} == no ]]; then report "$f runs $p (from no package): $l"
+    elif ! is_apply; then would "comment out in $f: $l ($p is from no package)"
+    elif forensics_gate "edit $f"; then fix "$f: comment out '$l' ($p is from no package)" hook_comment "$f"; fi
+  done < <(grep -Ev '^[[:space:]]*(#|$|[A-Za-z_]+=)' "$f")
+done
+for f in /etc/mail/aliases /etc/aliases; do
+  [[ -f $f && ! -L $f ]] || continue
+  while IFS= read -r l; do
+    p=$(unowned_prog "$l") || { report "$f pipes mail into a program: $l"; continue; }
+    nhk=$((nhk+1))
+    if [[ ${HOOK_FIX,,} == no ]]; then report "$f pipes mail into $p (from no package): $l"
+    elif ! is_apply; then would "comment out in $f: $l"
+    elif forensics_gate "edit $f"; then fix "$f: comment out '$l' (pipes mail into $p, from no package)" hook_comment "$f" && fix "rebuild the aliases database (newaliases)" newaliases; fi
+  done < <(grep -E '^[^#]*:[^#]*"?[|]' "$f")
+done
+(( nhk )) || ok "no cron.d line or mail alias runs a program from no package"
+
+section "Single-user mode asks for the root password (/etc/ttys console insecure)"
+# "console ... secure" lets anyone at the console boot to single-user mode as root without a password.
+if grep -qE '^console[[:space:]].*[[:space:]]secure[[:space:]]*$' /etc/ttys 2>/dev/null; then
+  if [[ ${CONSOLE_FIX:-yes} == no ]]; then report "/etc/ttys: console is secure (single-user mode without a password)"
+  else
+    ttys_insecure() { local t; t=$(mktemp) || return 1; backup_file /etc/ttys
+      awk '/^console[ \t]/ && $NF == "secure" { sub(/secure[ \t]*$/, "insecure") } { print }' /etc/ttys >"$t" && cat "$t" >/etc/ttys; rm -f "$t"; }
+    fix "/etc/ttys: console insecure (single-user mode asks for the root password)" ttys_insecure
+  fi
+else ok "/etc/ttys: console is insecure (or not listed)"; fi
+
+section "Base programs that differ from their package (trojans; pkgbase)"
+# On a pkgbase system every base program has a recorded checksum: pkg check -s finds a replaced sockstat/ps/w,
+# and pkg install -f puts the real one back. Option TROJAN_FIX.
+if pkg info -q -x '^FreeBSD-runtime' 2>/dev/null || pkg info -e FreeBSD-runtime 2>/dev/null; then
+  declare -A TROJ=()
+  while IFS= read -r l; do
+    [[ $l =~ ^([^:]+):[[:space:]]*checksum[[:space:]]+mismatch[[:space:]]+for[[:space:]]+(/.*)$ ]] || continue
+    b=${BASH_REMATCH[2]}; pk=$(pkg_strip_version <<<"${BASH_REMATCH[1]}")
+    case $b in /bin/*|/sbin/*|/usr/bin/*|/usr/sbin/*|/usr/libexec/*|/lib/*|/usr/lib/*) TROJ[$b]=$pk ;; esac
+  done < <(pkg check -s -x '^FreeBSD-' 2>&1)
+  if (( ${#TROJ[@]} == 0 )); then ok "every base program matches its package checksum"
+  else
+    for b in "${!TROJ[@]}"; do report "$b differs from its package ${TROJ[$b]} (replaced program?)"; done
+    if [[ ${TROJAN_FIX,,} == no ]]; then :
+    elif ! is_apply; then would "reinstall $(printf '%s\n' "${TROJ[@]}" | sort -u | tr '\n' ' ')(pkg install -f)"
+    else
+      for pk in $(printf '%s\n' "${TROJ[@]}" | sort -u); do
+        forensics_gate "reinstall $pk" || continue
+        for b in "${!TROJ[@]}"; do [[ ${TROJ[$b]} == "$pk" ]] && { chflags noschg,nouchg "$b" 2>/dev/null; backup_file "$b"; }; done
+        fix "reinstall $pk (pkg install -f; restores the real programs, the replaced ones are in the backup folder)" env ASSUME_ALWAYS_YES=yes pkg install -f -y "$pk"
+      done
+    fi
+  fi
+else
+  info "not a pkgbase system: run freebsd-update IDS to compare base programs with their release checksums"
+fi
+
 section "Other persistence spots (report only)"
 for k in /root/.ssh/authorized_keys /root/.ssh/authorized_keys2 /home/*/.ssh/authorized_keys /home/*/.ssh/authorized_keys2; do
   [[ -s $k ]] || continue

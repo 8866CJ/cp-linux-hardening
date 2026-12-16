@@ -26,7 +26,7 @@ ROOT_EMPTY_LOCK="yes"
 # 20 passwords
 LOGIN_CONF_FIX="yes"; PASSWDQC_ENABLE="yes"; NULLOK_FIX="yes"; PASSWORD_EXPIRY_FIX="yes"; WEAK_PW_FIX="yes"
 # 30 ssh
-SSH_HARDEN="yes"; SSH_EXTRA="yes"
+SSH_HARDEN="yes"; SSH_EXTRA="yes"; CONSOLE_FIX="yes"
 # 40 firewall
 FIREWALL="pf"; FIREWALL_ENABLE="yes"; PF_REWRITE="yes"
 # 50 services
@@ -234,7 +234,18 @@ layered_get() { # key files... -> effective value (last file that sets it wins);
   done
   printf '%s\n' "$out"; return $found
 }
-rc_get()       { layered_get "$1" "${RC_FILES[@]}"; }
+rc_d_files() { # key -> the rc.conf.d files rc.subr reads for the service the key belongs to (sshd_flags -> .../sshd)
+  local k=$1 d f n
+  for d in /etc/rc.conf.d /usr/local/etc/rc.conf.d; do
+    for f in "$d"/*; do
+      n=$(basename "$f")
+      [[ $k == "${n}"_* ]] || continue
+      if [[ -d $f ]]; then local g; for g in "$f"/*; do [[ -f $g ]] && echo "$g"; done; elif [[ -f $f ]]; then echo "$f"; fi
+    done
+  done
+}
+# rc.subr reads rc.conf, then /etc/rc.conf.d/<service> and /usr/local/etc/rc.conf.d/<service>: those win.
+rc_get()       { local fs; mapfile -t fs < <(rc_d_files "$1"); layered_get "$1" "${RC_FILES[@]}" "${fs[@]}"; }
 loader_get()   { layered_get "$1" /boot/defaults/loader.conf /boot/loader.conf /boot/loader.conf.d /boot/loader.conf.local; }
 periodic_get() { layered_get "$1" "${PERIODIC_FILES[@]}"; }
 yes_value() { [[ ${1,,} == yes || ${1,,} == true || ${1,,} == on || $1 == 1 ]]; }
@@ -266,6 +277,9 @@ rc_set() {
   backup_file /etc/rc.conf
   sysrc -f /etc/rc.conf "$k=$v" || return 1
   if sh_get /etc/rc.conf.local "$k" >/dev/null 2>&1; then backup_file /etc/rc.conf.local; sysrc -f /etc/rc.conf.local "$k=$v" || return 1; fi
+  local g; while IFS= read -r g; do  # an rc.conf.d/<service> file that sets the key overrides rc.conf
+    sh_get "$g" "$k" >/dev/null 2>&1 && { backup_file "$g"; sysrc -f "$g" "$k=$v" || return 1; }
+  done < <(rc_d_files "$k")
   return 0
 }
 loader_set() { # key value: /boot/loader.conf, plus loader.conf.local / loader.conf.d files that set the key

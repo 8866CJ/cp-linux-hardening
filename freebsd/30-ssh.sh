@@ -66,6 +66,17 @@ if grep -Eiq '^[[:space:]]*Match[[:space:]]' "$CFG"; then
   sed -n '/^[[:space:]]*[Mm]atch[[:space:]]/,$p' "$CFG" | sed 's/^/      /' | tee -a "$CP_LOG"
 fi
 
+section "sshd command-line overrides (sshd_flags, rc.conf and rc.conf.d/sshd)"
+# "-o Key=value" on sshd's command line beats sshd_config (a planted -o PermitRootLogin=yes undid the config).
+sf=$(rc_get sshd_flags 2>/dev/null)
+if [[ $sf =~ (^|[[:space:]])-[of] ]]; then
+  if [[ ${SSH_HARDEN,,} == no ]]; then report "sshd_flags=\"$sf\" overrides sshd_config on the command line"
+  else
+    fix "sshd_flags=\"\" (was \"$sf\": command-line options override sshd_config)" rc_set sshd_flags "" &&
+      is_apply && fix "restart sshd" service sshd restart
+  fi
+else ok "sshd_flags has no -o/-f override (\"$sf\")"; fi
+
 section "Other values in effect (report only)"
 for k in passwordauthentication kbdinteractiveauthentication pubkeyauthentication usepam port listenaddress allowusers denyusers allowgroups authorizedkeysfile; do
   v=$(effective "$k"); [[ -n $v ]] && info "$k $v"

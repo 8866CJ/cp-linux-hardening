@@ -152,3 +152,19 @@ PERIODIC_FIX="yes"               # periodic.conf: daily/security status reports 
 FREEBSD_UPDATE="yes"             # freebsd-update fetch install (asks; slow; last)
 PKG_UPGRADE="yes"                # pkg upgrade -y (asks; refused if it would remove a protected package)
 PKG_AUDIT="yes"                  # pkg audit -F: list packages with known vulnerabilities
+
+# ---- added for practice-image gaps (defaults come from the Linux lib) ----
+# Comment out "auth sufficient pam_permit.so" in /etc/pam.d (su without a password).
+PAM_PERMIT_FIX="yes"
+# login.conf umask back to 022 when it lets others write (a planted umask=000).
+UMASK_FIX="yes"
+# cron.d lines and mail aliases ("|/path") that run a program from no package: commented out.
+HOOK_FIX="yes"
+# /etc/ttys: console insecure, so single-user mode asks for the root password.
+CONSOLE_FIX="yes"
+# pkgbase: base programs whose checksum differs from their package (a replaced sockstat) are reinstalled.
+TROJAN_FIX="yes"
+# Firefox/Thunderbird autoconfig (mozilla.cfg): pref lines that turn security off are commented out.
+MOZ_CFG_FIX="yes"
+# Plaintext password lists in home directories: deleted (copy in the backup folder).
+CRED_FILES_FIX="yes"

@@ -87,6 +87,12 @@ lwant security.bsd.allow_destructive_dtrace 0 "bsdinstall hardening menu"
 [[ $(sysctl -n security.bsd.allow_destructive_dtrace 2>/dev/null) == 1 ]] && report "the running kernel still allows destructive DTrace (a reboot applies the loader setting)"
 ad=$(loader_get autoboot_delay); [[ $ad == -1 || ${ad,,} == no ]] && info "loader: autoboot_delay=$ad (the boot menu waits / is skipped)"
 bd=$(loader_get beastie_disable); [[ -n $bd ]] && info "loader: beastie_disable=$bd"
+# A loader.conf tunable is set before sysctl.conf runs and some (ASLR) only take effect from it: a weak one there wins.
+for kv in kern.elf64.aslr.enable=1 kern.elf32.aslr.enable=1 kern.elf64.aslr.pie_enable=1 security.bsd.see_other_uids=0 \
+          security.bsd.see_other_gids=0 security.bsd.unprivileged_proc_debug=0 security.bsd.hardlink_check_uid=1 security.bsd.hardlink_check_gid=1; do
+  k=${kv%%=*}; v=${kv#*=}
+  cur=$(loader_get "$k") && [[ -n $cur && $cur != "$v" ]] && lwant "$k" "$v" "loader.conf set a weak value"
+done
 for k in kern.securelevel security.bsd.see_other_uids security.bsd.unprivileged_proc_debug; do
   v=$(loader_get "$k") && [[ -n $v ]] && info "loader.conf also sets $k=$v"
 done

@@ -240,7 +240,10 @@ else
         *NOPASSWD*|*'!authenticate'*)
           if [[ ${SUDOERS_FIX,,} != no ]]; then fix "$f: require a password again (remove NOPASSWD/!authenticate): $line" sudoers_strip "$f"
           else report "$f: no-password rule: $line"; fi ;;
-        *'!env_reset'*|*visiblepw*|*timestamp_timeout=-1*|*'!requiretty'*) report "$f: weakened default: $line" ;;
+        Defaults*env_keep*LD_*|Defaults*env_keep*PYTHONPATH*|Defaults*env_keep*PERL5LIB*|Defaults*'!env_reset'*|Defaults*setenv*)
+          if [[ ${SUDOERS_FIX,,} != no ]]; then fix "$f: comment out '$line' (passes loader/interpreter variables to root)" sudoers_comment "$f" "$line"
+          else report "$f: weakened default: $line"; fi ;;
+        *visiblepw*|*timestamp_timeout=-1*|*'!requiretty'*) report "$f: weakened default: $line" ;;
         Defaults*|root*|%wheel*|%admin*|@include*|'#include'*) ;;
         %*) report "$f: rule for a group other than wheel (who is in it?): $line" ;;
         *) report "$f: extra rule (who is this for?): $line" ;;

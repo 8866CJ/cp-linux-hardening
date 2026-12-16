@@ -36,6 +36,23 @@ else
     if on LOGIN_CONF_FIX; then fix "login.conf class $c: passwd_format=sha512 (was $v)" logincap_set "$LC" "$c" passwd_format sha512
     else report "login.conf class $c uses passwd_format=$v"; fi
   done < <(logincap_classes "$LC")
+  # umask: files users create must not be writable by others (a planted umask=000 makes them 666). Option UMASK_FIX.
+  while read -r c; do
+    v=$(logincap_get "$LC" "$c" umask)
+    [[ -z $v && $c != default ]] && continue
+    if [[ $v =~ ^0?0[2-7][2-7]$ ]]; then ok "login class $c: umask=$v"
+    elif [[ -z $v ]]; then info "login class default sets no umask (022 applies)"
+    elif on UMASK_FIX; then fix "login.conf class $c: umask=022 (was $v: new files writable by group/others) and cap_mkdb" logincap_set "$LC" "$c" umask 022
+    else report "login.conf class $c: umask=$v lets group/others write new files"; fi
+  done < <(logincap_classes "$LC")
+  # setenv with loader variables (LD_LIBRARY_PATH/LD_PRELOAD) makes every login load libraries from that path.
+  while read -r c; do
+    v=$(logincap_get "$LC" "$c" setenv)
+    [[ $v =~ (^|,)LD_[A-Z0-9_]*= ]] || continue
+    nv=$(tr ',' '\n' <<<"$v" | grep -Ev '^LD_[A-Z0-9_]*=' | paste -sd, -)
+    if on LOGIN_CONF_FIX; then fix "login.conf class $c: setenv=${nv:-BLOCKSIZE=K} (was $v: loader variables for every login) and cap_mkdb" logincap_set "$LC" "$c" setenv "${nv:-BLOCKSIZE=K}"
+    else report "login.conf class $c sets loader variables: setenv=$v"; fi
+  done < <(logincap_classes "$LC")
   [[ -f /etc/login.conf.db ]] && [[ $(file_mtime "$LC") -gt $(file_mtime /etc/login.conf.db) ]] &&
     fix "rebuild /etc/login.conf.db (login.conf is newer than its database)" cap_mkdb "$LC"
   for f in /home/*/.login_conf /usr/home/*/.login_conf /root/.login_conf; do
@@ -73,11 +90,23 @@ for f in /etc/pam.d/*; do
   else report "$f: pam_unix.so allows empty passwords (nullok)"; fi
 done
 (( n )) || ok "no pam_unix.so line has nullok"
+pam_permit_off() { # file: comment out "auth sufficient pam_permit.so" lines
+  local f=$1 t; t=$(mktemp) || return 1
+  awk '/^[ \t]*auth[ \t]+sufficient[ \t]+pam_permit\.so/ { print "# disabled by cp scripts: " $0; next } { print }' "$f" >"$t" &&
+    grep -qE '^[[:space:]]*auth' "$t" && { backup_file "$f"; cat "$t" >"$f"; }
+  local rc=$?; rm -f "$t"; return $rc
+}
 for f in /etc/pam.d/*; do
   [[ -f $f ]] || continue
   grep -nE '^[^#]*pam_exec\.so' "$f" | while IFS= read -r l; do report "$f runs a program at login: $l"; done
   grep -nE '^[[:space:]]*auth[[:space:]]+sufficient[[:space:]]+pam_(permit|rootok)\.so' "$f" | while IFS= read -r l; do
-    case $(basename "$f"):$l in su:*pam_rootok*) ;; *) report "$f lets authentication through: $l" ;; esac
+    case $(basename "$f"):$l in
+      su:*pam_rootok*) ;;
+      *pam_permit*)
+        if [[ ${PAM_PERMIT_FIX,,} == no ]]; then report "$f lets authentication through: $l"
+        else fix "$f: comment out '${l#*:}' (authentication succeeds without a password)" pam_permit_off "$f"; fi ;;
+      *) report "$f lets authentication through: $l" ;;
+    esac
   done
 done
 report "FreeBSD has no pam_faillock: an account lockout policy cannot be set (ENABLE_LOCKOUT does not apply)"
