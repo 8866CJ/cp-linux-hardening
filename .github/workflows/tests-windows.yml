@@ -94,7 +94,8 @@ jobs:
           New-Item -ItemType File C:\cp-test-sandbox -Force | Out-Null
           # the older test fails when TEMP is an 8.3 short path (F-WIN-83PATH); give it a long one so its control run can pass
           New-Item -ItemType Directory D:\cp-temp -Force | Out-Null; $env:TEMP = 'D:\cp-temp'; $env:TMP = 'D:\cp-temp'
-          ./tests/mutation/Invoke-Mutation.ps1 -Tests ${{ matrix.tests }} -Sample 120 -Seed 1 -Workers ${{ matrix.tests == 'old' && 1 || 3 }} -TimeoutSec 600   # the older test writes fixed paths and registry keys, so it cannot run in parallel -Out mut-${{ matrix.tests }}.json | Tee-Object mut-${{ matrix.tests }}.txt
+          # the older test writes fixed paths and registry keys, so it cannot run in parallel: 1 worker
+          ./tests/mutation/Invoke-Mutation.ps1 -Tests ${{ matrix.tests }} -Sample 120 -Seed 1 -Workers ${{ matrix.tests == 'old' && 1 || 3 }} -TimeoutSec 600 -Out mut-${{ matrix.tests }}.json | Tee-Object mut-${{ matrix.tests }}.txt
       - uses: actions/upload-artifact@v4
         with:
           name: mutation-${{ matrix.tests }}
