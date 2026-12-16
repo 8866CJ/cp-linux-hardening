@@ -22,3 +22,11 @@ use_lib() {
   . "$REPO/lib/common.sh"
   set +u   # the library turns on nounset; bats' own bookkeeping does not expect it
 }
+
+# A test that fails because the CODE is wrong on some platform: while it fails it is skipped with the finding id;
+# when it starts to pass on a platform listed as affected, the mark is wrong. CP_STRICT=1 makes known bugs plain failures.
+# usage: known_bug FINDING "why" <true if this platform is affected>
+known_bug() {
+  local id=$1 why=$2 affected=$3
+  if [[ $affected == yes && ${CP_STRICT:-0} != 1 ]]; then skip "KNOWN $id: $why"; fi
+}
