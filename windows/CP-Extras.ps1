@@ -1,0 +1,758 @@
+# Extra findings: each one is DETECTED by Forensics-Report.ps1 (system summary) and CP-Run.ps1 -Audit, and FIXED by
+# the run only when its name is in the config's Fix list, e.g.  Fix = @('Winlogon', 'PortProxy').
+# Put a name in Fix only when the summary/audit shows that finding and the README does not need it.
+# Detect blocks are self-contained (Forensics-Report loads this file on its own); Fix blocks use toolkit helpers.
+
+$PrivGroupSids = [ordered]@{
+    'S-1-5-32-551' = 'Backup Operators'; 'S-1-5-32-547' = 'Power Users'; 'S-1-5-32-556' = 'Network Configuration Operators'
+    'S-1-5-32-580' = 'Remote Management Users'; 'S-1-5-32-573' = 'Event Log Readers'; 'S-1-5-32-578' = 'Hyper-V Administrators'
+    'S-1-5-32-548' = 'Account Operators'; 'S-1-5-32-549' = 'Server Operators'; 'S-1-5-32-550' = 'Print Operators'
+    'S-1-5-32-569' = 'Cryptographic Operators'; 'S-1-5-32-562' = 'Distributed COM Users'; 'S-1-5-32-559' = 'Performance Log Users'
+}
+$FirefoxSafePrefs = [ordered]@{
+    'browser.safebrowsing.malware.enabled' = 'true'; 'browser.safebrowsing.phishing.enabled' = 'true'
+    'browser.safebrowsing.downloads.enabled' = 'true'; 'dom.disable_open_during_load' = 'true'
+    'xpinstall.whitelist.required' = 'true'; 'app.update.auto' = 'true'; 'dom.security.https_only_mode' = 'true'
+}
+$EventLogMinKB = @{ Application = 32768; System = 32768; Security = 196608 }
+# Forensics-Report loads only this file: take the Registry.pol reader from the toolkit beside it (one copy of the code).
+if (-not (Get-Command Get-BadPolEntries -ErrorAction SilentlyContinue)) {
+    $cpxToolkit = Join-Path $PSScriptRoot 'CyberPatriot-Toolkit.ps1'
+    if (Test-Path -LiteralPath $cpxToolkit) {
+        foreach ($cpxAst in [System.Management.Automation.Language.Parser]::ParseFile($cpxToolkit, [ref]$null, [ref]$null).EndBlock.Statements) {
+            if ($cpxAst -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $cpxAst.Name -in 'Read-PolFile', 'Get-BadPolEntries', 'Get-PolFiles') { . ([scriptblock]::Create($cpxAst.Extent.Text)) }
+        }
+    }
+}
+$PolFiles = if (Get-Command Get-PolFiles -ErrorAction SilentlyContinue) { Get-PolFiles } else { [ordered]@{ computer = "$env:windir\System32\GroupPolicy\Machine\Registry.pol"; user = "$env:windir\System32\GroupPolicy\User\Registry.pol" } }
+
+function Get-ExtraWinlogon {
+    $w = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon' -ErrorAction SilentlyContinue
+    if ("$($w.Userinit)".Trim().TrimEnd(',') -notmatch '^(C:\\Windows\\system32\\)?userinit\.exe$') { "Userinit = $($w.Userinit)   (should be C:\Windows\system32\userinit.exe,)" }
+    if ("$($w.Shell)".Trim() -notmatch '^explorer\.exe$') { "Shell = $($w.Shell)   (should be explorer.exe)" }
+    foreach ($u in Get-ChildItem 'Registry::HKEY_USERS' -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -match '^S-1-5-21-[\d-]+$' }) {
+        $s = (Get-ItemProperty "$($u.PSPath)\Software\Microsoft\Windows NT\CurrentVersion\Winlogon" -ErrorAction SilentlyContinue).Shell
+        if ($s) { "per-user Shell for $($u.PSChildName) = $s   (should not be set)" }
+    }
+}
+# Image File Execution Options entries whose GlobalFlag has 0x200 (FLG_MONITOR_SILENT_PROCESS_EXIT) set.
+function Get-ExtraSilentExitFlags {
+    foreach ($k in Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options' -ErrorAction SilentlyContinue) {
+        $g = (Get-ItemProperty $k.PSPath -ErrorAction SilentlyContinue).GlobalFlag
+        if ($null -eq $g) { continue }
+        try { $n = [int64]"$g" } catch { try { $n = [Convert]::ToInt64("$g".Replace('0x', ''), 16) } catch { continue } }
+        if ($n -band 0x200) { [pscustomobject]@{ Name = $k.PSChildName; Path = $k.PSPath; Flag = $n } }
+    }
+}
+# netsh helpers (HKLM\SOFTWARE\Microsoft\NetSh): Windows registers bare DLL names that live in System32 and are
+# signed by Microsoft. Anything else - a full path elsewhere, a missing file, an unsigned or third-party DLL - is suspect.
+function Get-ExtraNetshHelpers {
+    foreach ($key in 'HKLM:\SOFTWARE\Microsoft\NetSh', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\NetSh') {
+        $p = Get-ItemProperty $key -ErrorAction SilentlyContinue; if (-not $p) { continue }
+        foreach ($v in $p.PSObject.Properties | Where-Object { $_.Name -notmatch '^PS' }) {
+            $dll = "$($v.Value)".Trim(); if (-not $dll) { continue }
+            $path = if ($dll -match '\\') { [Environment]::ExpandEnvironmentVariables($dll) } else { Join-Path "$env:windir\System32" $dll }
+            $ok = $false
+            if ((Test-Path -LiteralPath $path) -and $path -like "$env:windir\System32\*") {
+                $sig = Get-AuthenticodeSignature -LiteralPath $path -ErrorAction SilentlyContinue
+                $ok = $sig -and $sig.Status -eq 'Valid' -and "$($sig.SignerCertificate.Subject)" -match 'O=Microsoft'
+                if (-not $ok) { $ok = "$((Get-Item -LiteralPath $path).VersionInfo.CompanyName)" -match '^Microsoft' -and $sig.Status -ne 'HashMismatch' }
+            }
+            if (-not $ok) { [pscustomobject]@{ Key = $key; Name = $v.Name; Dll = $dll; Path = $path } }
+        }
+    }
+}
+$Extras = [ordered]@{
+    PrivGroups = @{
+        Label  = 'Members of privileged groups other than Administrators (fix removes everyone the README Groups does not list)'
+        Detect = { foreach ($sid in $PrivGroupSids.Keys) {
+                $g = Get-LocalGroup -SID $sid -ErrorAction SilentlyContinue; if (-not $g) { continue }
+                $m = @(Get-ExtraGroupMembers $g.Name)
+                if ($m) { "$($g.Name): $($m -join ', ')" } } }
+        Fix    = { foreach ($sid in $PrivGroupSids.Keys) {
+                $g = Get-LocalGroup -SID $sid -ErrorAction SilentlyContinue; if (-not $g) { continue }
+                $keep = @($Cfg.Groups[$g.Name])
+                foreach ($n in Get-ExtraGroupMembers $g.Name) {
+                    if ($n -in $keep) { continue }
+                    net localgroup "$($g.Name)" "$n" /delete 2>&1 | Out-Null
+                    if ($LASTEXITCODE -eq 0) { Ok "Removed $n from $($g.Name)" } else { Warn "Could not remove $n from $($g.Name) - do it in lusrmgr.msc" }
+                } } }
+    }
+    PasswordRequired = @{
+        Label  = 'Enabled accounts flagged "password not required"'
+        Detect = { Get-LocalUser | Where-Object { $_.Enabled -and -not $_.PasswordRequired -and -not ($Cfg.KeepGuest -and $_.SID.Value -match '-501$') } | ForEach-Object { $_.Name } }
+        Fix    = { Get-LocalUser | Where-Object { $_.Enabled -and -not $_.PasswordRequired -and -not ($Cfg.KeepGuest -and $_.SID.Value -match '-501$') } | ForEach-Object { net user $_.Name /passwordreq:yes | Out-Null; Ok "$($_.Name): password now required" } }
+    }
+    Winlogon = @{
+        Label  = 'Winlogon Userinit / Shell hijack'
+        Detect = { Get-ExtraWinlogon }
+        Fix    = {
+            $k = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
+            Set-ItemProperty $k Userinit 'C:\Windows\system32\userinit.exe,'; Set-ItemProperty $k Shell 'explorer.exe'; Ok 'Winlogon Userinit / Shell set to the Windows defaults'
+            foreach ($u in Get-ChildItem 'Registry::HKEY_USERS' -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -match '^S-1-5-21-[\d-]+$' }) {
+                Remove-ItemProperty "$($u.PSPath)\Software\Microsoft\Windows NT\CurrentVersion\Winlogon" -Name Shell -ErrorAction SilentlyContinue
+            } }
+    }
+    AppInit = @{
+        Label  = 'AppInit_DLLs (a DLL loaded into every GUI program), or AppInit DLL loading switched on'
+        Detect = { foreach ($k in 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Windows', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows NT\CurrentVersion\Windows') {
+                $p = Get-ItemProperty $k -ErrorAction SilentlyContinue
+                if ("$($p.AppInit_DLLs)".Trim()) { "$k : AppInit_DLLs = $($p.AppInit_DLLs)  LoadAppInit_DLLs = $($p.LoadAppInit_DLLs)" }
+                elseif ("$($p.LoadAppInit_DLLs)" -eq '1') { "$k : LoadAppInit_DLLs = 1 (AppInit DLL loading switched on; Windows has it off)" } } }
+        Fix    = { foreach ($k in 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Windows', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows NT\CurrentVersion\Windows') {
+                $p = Get-ItemProperty $k -ErrorAction SilentlyContinue
+                if (-not "$($p.AppInit_DLLs)".Trim()) { if ("$($p.LoadAppInit_DLLs)" -eq '1') { Set-ItemProperty $k LoadAppInit_DLLs 0 -Type DWord; Ok "AppInit DLL loading switched off ($k)" }; continue }
+                foreach ($d in "$($p.AppInit_DLLs)" -split '[,; ]+' | Where-Object { $_ }) { if (Test-Path -LiteralPath $d) { Move-ToQuarantine $d } }
+                Set-ItemProperty $k AppInit_DLLs ''; Set-ItemProperty $k LoadAppInit_DLLs 0 -Type DWord; Set-ItemProperty $k RequireSignedAppInit_DLLs 1 -Type DWord; Ok "AppInit_DLLs cleared, signed DLLs required ($k)" } }
+    }
+    SilentExit = @{
+        Label  = 'SilentProcessExit monitors (run a program when another one exits; switched on by GlobalFlag 0x200 in Image File Execution Options)'
+        Detect = { Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SilentProcessExit' -ErrorAction SilentlyContinue | ForEach-Object {
+                $m = (Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue).MonitorProcess; if ($m) { "$($_.PSChildName) -> $m" } }
+            Get-ExtraSilentExitFlags | ForEach-Object { "$($_.Name) GlobalFlag = 0x$('{0:X}' -f $_.Flag)  (0x200 = monitor silent exit)" } }
+        Fix    = { Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SilentProcessExit' -ErrorAction SilentlyContinue | ForEach-Object {
+                Remove-Item $_.PSPath -Recurse -Force; Ok "Removed SilentProcessExit monitor for $($_.PSChildName)" }
+            foreach ($e in Get-ExtraSilentExitFlags) {
+                $f = $e.Flag -band (-bnot 0x200)
+                if ($f) { Set-ItemProperty $e.Path GlobalFlag $f -Type DWord } else { Remove-ItemProperty $e.Path -Name GlobalFlag -ErrorAction SilentlyContinue }
+                Ok "Cleared the silent-exit monitoring flag for $($e.Name)" } }
+    }
+    ForcedExtensions = @{
+        Label  = 'Browser policies that force-install extensions (Chrome, Edge, Brave; machine and per-user)'
+        Detect = { Get-ExtraForcedExtensions | ForEach-Object { "$($_.Browser) $($_.Scope): $($_.Value)" } }
+        Fix    = { foreach ($e in Get-ExtraForcedExtensions) {
+                Remove-ItemProperty -LiteralPath $e.Key -Name $e.Name -ErrorAction SilentlyContinue; Ok "Removed forced $($e.Browser) extension $($e.Value) ($($e.Scope))" } }
+    }
+    OfficeMacros = @{
+        Label  = 'Office set to run document macros without asking, or to run macros in files from the internet (policy or per-user)'
+        Detect = { Get-ExtraOfficeMacros | ForEach-Object { "$($_.Key -replace '^Microsoft\.PowerShell\.Core\\Registry::', '') $($_.Name) = $($_.Value)" } }
+        Fix    = { foreach ($m in Get-ExtraOfficeMacros) {
+                Set-ItemProperty -LiteralPath $m.Key -Name $m.Name -Value $m.Safe -Type DWord; Ok "Office: $($m.Name) = $($m.Safe) in $($m.Key -replace '^.*\\(Software|SOFTWARE)\\', '')" } }
+    }
+    BitsJobs = @{
+        Label  = 'BITS transfer jobs (any user) that run a command when they finish or fail - a persistence trick that survives reboots'
+        Detect = { Get-ExtraBitsJobs | ForEach-Object { "$($_.Name) (owner $($_.Owner)): runs $($_.Notify)" } }
+        Fix    = { foreach ($j in Get-ExtraBitsJobs) {
+                # Another account's job (often SYSTEM's) can only be cancelled from a logged-on session or by its owner:
+                # try here first, then as SYSTEM, and only report what is really gone.
+                $mine = @(Get-BitsTransfer -AllUsers -ErrorAction SilentlyContinue | Where-Object { "$($_.JobId)" -eq $j.Guid.Trim('{}') })
+                foreach ($x in $mine) { try { Remove-BitsTransfer $x -ErrorAction Stop } catch { } }
+                if (Get-ExtraBitsJobs | Where-Object { $_.Guid -eq $j.Guid }) { Invoke-ExtraAsSystem "bitsadmin.exe /cancel $($j.Guid)" | Out-Null }
+                if (Get-ExtraBitsJobs | Where-Object { $_.Guid -eq $j.Guid }) { Warn "BITS job $($j.Name) is still there - remove it by hand: bitsadmin /cancel $($j.Guid)"; continue }
+                foreach ($f in [regex]::Matches($j.Notify, '(?i)[a-z]:\\[^"''<>|]+?\.(cmd|bat|ps1|vbs|js|exe)\b')) {
+                    if ($f.Value -notmatch '(?i)\\Windows\\System32\\cmd\.exe$' -and (Test-Path -LiteralPath $f.Value)) { Move-ToQuarantine $f.Value } }
+                Ok "Removed BITS job $($j.Name) (ran $($j.Notify))" } }
+    }
+    UnquotedPaths = @{
+        Label  = 'Services whose program path has spaces but no quotes (Windows would try C:\Program.exe first)'
+        Detect = { Get-ExtraUnquotedServices | ForEach-Object { "$($_.Name): $($_.Path)" } }
+        Fix    = { foreach ($s in Get-ExtraUnquotedServices) {
+                Set-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\$($s.Name)" ImagePath ('"' + $s.Exe + '"' + $s.Args); Ok "Quoted the path of service $($s.Name)" } }
+    }
+    ServicePerms = @{
+        Label  = 'Services that Everyone / Authenticated Users / Users may reconfigure (change config, permissions or owner)'
+        Detect = { Get-ExtraWeakServices | ForEach-Object { "$($_.Name): $($_.Bad -join ', ')" } }
+        Fix    = { foreach ($s in Get-ExtraWeakServices) {
+                $r = sc.exe sdset $s.Name $s.Fixed 2>&1
+                if ($LASTEXITCODE -eq 0) { Ok "Removed change rights for broad groups from service $($s.Name)" } else { Warn "sc.exe sdset $($s.Name) failed: $r" } } }
+    }
+    NetshHelpers = @{
+        Label  = 'netsh helper DLLs that are not Windows'' own (loaded every time netsh runs)'
+        Detect = { Get-ExtraNetshHelpers | ForEach-Object { "$($_.Name) = $($_.Dll)" } }
+        Fix    = { foreach ($h in Get-ExtraNetshHelpers) {
+                Remove-ItemProperty $h.Key -Name $h.Name -ErrorAction SilentlyContinue
+                if ($h.Path -and (Test-Path -LiteralPath $h.Path)) { Move-ToQuarantine $h.Path }
+                Ok "Removed netsh helper $($h.Name) ($($h.Dll))" } }
+    }
+    AppCertDlls = @{
+        Label  = 'AppCertDlls (a DLL loaded into every process that starts a program; Windows has none)'
+        Detect = { $p = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\AppCertDlls' -ErrorAction SilentlyContinue
+            if ($p) { $p.PSObject.Properties | Where-Object { $_.Name -notmatch '^PS' } | ForEach-Object { "$($_.Name) = $($_.Value)" } } }
+        Fix    = { $k = 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\AppCertDlls'; $p = Get-ItemProperty $k -ErrorAction SilentlyContinue
+            if ($p) { foreach ($v in $p.PSObject.Properties | Where-Object { $_.Name -notmatch '^PS' }) {
+                    if ("$($v.Value)" -and (Test-Path -LiteralPath "$($v.Value)")) { Move-ToQuarantine "$($v.Value)" }
+                    Remove-ItemProperty $k -Name $v.Name -ErrorAction SilentlyContinue; Ok "Removed AppCertDlls entry $($v.Name)" } } }
+    }
+    PortProxy = @{
+        Label  = 'netsh portproxy forwards (hidden relay)'
+        Detect = { netsh interface portproxy show all 2>$null | Where-Object { $_ -match '^\s*[\d\.\*:a-f]+\s+\d+\s+\S+\s+\d+' } | ForEach-Object { $_.Trim() } }
+        Fix    = { netsh interface portproxy reset | Out-Null; Ok 'netsh portproxy forwards removed' }
+    }
+    PsProfile = @{
+        Label  = 'PowerShell profile scripts (run every time PowerShell starts)'
+        Detect = { @("$env:windir\System32\WindowsPowerShell\v1.0\profile.ps1", "$env:windir\System32\WindowsPowerShell\v1.0\Microsoft.PowerShell_profile.ps1",
+                     "$env:ProgramFiles\PowerShell\7\profile.ps1") + @(Get-ChildItem 'C:\Users\*\Documents\*PowerShell\*profile.ps1' -Force -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName }) |
+                   Where-Object { Test-Path -LiteralPath $_ } | ForEach-Object { "$_   -> $((Get-Content -LiteralPath $_ -TotalCount 2) -join ' | ')" } }
+        Fix    = { foreach ($l in & $Extras.PsProfile.Detect) { Move-ToQuarantine ($l -split '   -> ')[0] } }
+    }
+    PortRules = @{
+        Label  = 'Inbound firewall rules that open a port for no program (not a Windows rule group)'
+        Detect = { Get-ExtraPortRules | ForEach-Object { "$($_.Name)   port $($_.Port) $($_.Protocol)" } }
+        Fix    = { foreach ($r in Get-ExtraPortRules) { Remove-NetFirewallRule -Name $r.Id -ErrorAction SilentlyContinue; Ok "Removed inbound firewall rule '$($r.Name)' (port $($r.Port))" } }
+    }
+    RootCerts = @{
+        Label  = 'Trusted root certificates not from a known public CA (fix removes only thumbprints listed in RemoveRootCerts)'
+        Detect = { Get-ChildItem Cert:\LocalMachine\Root -ErrorAction SilentlyContinue | Where-Object { $_.Subject -notmatch $KnownRootCa } |
+                   ForEach-Object { "$($_.Thumbprint)  $($_.Subject)  (from $($_.NotBefore.ToString('yyyy-MM-dd')))" } }
+        Fix    = { foreach ($t in @($Cfg.RemoveRootCerts)) {
+                if ($t -and (Test-Path "Cert:\LocalMachine\Root\$t")) { Remove-Item "Cert:\LocalMachine\Root\$t" -Force; Ok "Removed root certificate $t" } } }
+    }
+    Proxy = @{
+        Label  = 'System / browser proxy settings (traffic sent through someone else''s server)'
+        Detect = { Get-ExtraProxy }
+        Fix    = {
+            foreach ($k in @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Internet Settings', 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\CurrentVersion\Internet Settings') +
+                           @(Get-ChildItem 'Registry::HKEY_USERS' -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -match '^S-1-5-21-[\d-]+$' } | ForEach-Object { "$($_.PSPath)\Software\Microsoft\Windows\CurrentVersion\Internet Settings" })) {
+                if (Test-Path $k) { Set-ItemProperty $k ProxyEnable 0 -Type DWord -ErrorAction SilentlyContinue; Remove-ItemProperty $k -Name ProxyServer, AutoConfigURL -ErrorAction SilentlyContinue
+                    Remove-ItemProperty "$k\Connections" -Name DefaultConnectionSettings, SavedLegacySettings -ErrorAction SilentlyContinue }   # Windows rebuilds these without the proxy
+            }
+            netsh winhttp reset proxy | Out-Null; Ok 'Proxy settings removed (system, every user, WinHTTP)' }
+    }
+    Firefox = @{
+        Label  = 'Firefox profiles with unsafe settings (safe browsing, pop-ups, add-on installs, updates, HTTPS-only)'
+        Detect = { foreach ($p in Get-ChildItem 'C:\Users\*\AppData\Roaming\Mozilla\Firefox\Profiles\*\prefs.js', 'C:\Users\*\AppData\Roaming\Mozilla\Firefox\Profiles\*\user.js' -Force -ErrorAction SilentlyContinue) {
+                $t = Get-Content -LiteralPath $p.FullName -Raw
+                $bad = @($FirefoxSafePrefs.Keys | Where-Object { $t -match ('user_pref\("' + [regex]::Escape($_) + '",\s*(false|true)\)') -and $matches[1] -ne $FirefoxSafePrefs[$_] })
+                if ($bad) { "$($p.FullName): $($bad -join ', ')" } } }
+        Fix    = { Get-Process firefox -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 1
+            # user.js is re-applied on every start, so a planted one would undo prefs.js: fix both.
+            foreach ($p in Get-ChildItem 'C:\Users\*\AppData\Roaming\Mozilla\Firefox\Profiles\*\prefs.js', 'C:\Users\*\AppData\Roaming\Mozilla\Firefox\Profiles\*\user.js' -Force -ErrorAction SilentlyContinue) { Set-FirefoxPrefs $p.FullName; Ok "Firefox safe settings written to $($p.FullName)" } }
+    }
+    EventLogs = @{
+        Label  = 'Event logs smaller than recommended (Application/System 32 MB, Security 192 MB)'
+        Detect = { foreach ($n in $EventLogMinKB.Keys) { $l = Get-WinEvent -ListLog $n -ErrorAction SilentlyContinue
+                if ($l -and $l.MaximumSizeInBytes / 1KB -lt $EventLogMinKB[$n]) { "$n max $([int]($l.MaximumSizeInBytes / 1KB)) KB" } } }
+        Fix    = { foreach ($n in $EventLogMinKB.Keys) { $l = Get-WinEvent -ListLog $n -ErrorAction SilentlyContinue
+                if ($l -and $l.MaximumSizeInBytes / 1KB -lt $EventLogMinKB[$n]) { wevtutil sl $n /ms:$($EventLogMinKB[$n] * 1KB) | Out-Null; Ok "Event log $n max size $($EventLogMinKB[$n]) KB" } } }
+    }
+    LegalNotice = @{
+        Label  = 'No logon legal notice (fix sets LegalNoticeText from the config, or a standard one)'
+        Detect = { $p = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' -ErrorAction SilentlyContinue
+                   if (-not "$($p.legalnoticetext)".Trim()) { 'legal notice text is empty' } }
+        Fix    = { $k = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
+            $txt = if ($Cfg.LegalNoticeText) { $Cfg.LegalNoticeText } else { 'Authorized users only. Activity on this system is monitored and logged.' }
+            Set-ItemProperty $k legalnoticecaption 'Notice'; Set-ItemProperty $k legalnoticetext $txt; Ok 'Logon legal notice set' }
+    }
+    StoreGames = @{
+        Label  = 'Store (AppX) games installed for any user'
+        Detect = { Get-ExtraStoreGames | ForEach-Object { "$($_.Name) $($_.Version)" } }
+        Fix    = { foreach ($a in Get-ExtraStoreGames) {
+                Remove-AppxPackage -Package $a.PackageFullName -AllUsers -ErrorAction SilentlyContinue
+                Get-AppxProvisionedPackage -Online -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -eq $a.Name } | Remove-AppxProvisionedPackage -Online -ErrorAction SilentlyContinue | Out-Null
+                Ok "Removed Store app $($a.Name)" } }
+    }
+    DcAdmins = @{
+        Label  = 'Domain controller: members of Domain / Enterprise / Schema Admins (fix removes anyone not in the README Admins)'
+        Detect = { if (Get-Command Get-ADGroupMember -ErrorAction SilentlyContinue) { foreach ($g in 'Domain Admins', 'Enterprise Admins', 'Schema Admins') {
+                $m = @(Get-ADGroupMember $g -ErrorAction SilentlyContinue | ForEach-Object { $_.SamAccountName }); if ($m) { "${g}: $($m -join ', ')" } } } }
+        Fix    = { foreach ($g in 'Domain Admins', 'Enterprise Admins', 'Schema Admins') {
+                foreach ($m in Get-ADGroupMember $g -ErrorAction SilentlyContinue) {
+                    if ($m.SamAccountName -in @($Cfg.Admins) + 'Administrator') { continue }
+                    Remove-ADGroupMember $g -Members $m -Confirm:$false -ErrorAction SilentlyContinue; Ok "Removed $($m.SamAccountName) from $g" } } }
+    }
+    DcUsers = @{
+        Label  = 'Domain controller: enabled domain users not in the README (fix DISABLES them, never deletes)'
+        Detect = { if (Get-Command Get-ADUser -ErrorAction SilentlyContinue) { Get-ADUser -Filter 'Enabled -eq $true' | Where-Object { $_.SamAccountName -notin @($Cfg.Admins) + @($Cfg.Users) + 'Administrator', 'krbtgt' } | ForEach-Object { $_.SamAccountName } } }
+        Fix    = { Get-ADUser -Filter 'Enabled -eq $true' | Where-Object { $_.SamAccountName -notin @($Cfg.Admins) + @($Cfg.Users) + 'Administrator', 'krbtgt' } |
+                   ForEach-Object { Disable-ADAccount $_; Ok "Disabled domain user $($_.SamAccountName)" } }
+    }
+    DnsZones = @{
+        Label  = 'DNS zones that allow zone transfers, or AD zones taking non-secure updates'
+        Detect = { if (Get-Command Get-DnsServerZone -ErrorAction SilentlyContinue) {
+                Get-DnsServerZone | Where-Object { -not $_.IsAutoCreated -and $_.ZoneType -eq 'Primary' -and $_.ZoneName -ne 'TrustAnchors' -and
+                    ("$($_.SecureSecondaries)" -ne 'NoTransfer' -or ($_.IsDsIntegrated -and "$($_.DynamicUpdate)" -ne 'Secure')) } |
+                ForEach-Object { "$($_.ZoneName): transfers $($_.SecureSecondaries), updates $($_.DynamicUpdate)" } } }
+        Fix    = { Set-DnsHardening }
+    }
+    ExploitProtection = @{
+        Label  = 'Exploit protection switched off system-wide (Windows Security > App & browser control), or DEP not on for all programs'
+        Detect = { if (Get-Command Get-ProcessMitigation -ErrorAction SilentlyContinue) { $m = Get-ProcessMitigation -System -ErrorAction SilentlyContinue
+                foreach ($c in @(@('DEP', $m.Dep.Enable), @('SEHOP', $m.SEHOP.Enable), @('Bottom-up ASLR', $m.Aslr.BottomUp), @('High-entropy ASLR', $m.Aslr.HighEntropy), @('Control Flow Guard', $m.Cfg.Enable), @('Heap integrity', $m.Heap.TerminateOnError))) { if ("$($c[1])" -eq 'OFF') { "$($c[0]) is OFF" } } }
+            $nx = @(bcdedit /enum '{current}' 2>$null | Where-Object { $_ -match '^nx\s+(OptIn|AlwaysOff)' }); if ($nx) { "boot setting: $($nx[0] -replace '\s+', ' ')" } }
+        Fix    = { Set-ExploitProtection }
+    }
+    PolicyFile = @{
+        Label  = 'Group Policy files (Registry.pol: local computer and user, and on a domain controller every domain policy) that switch a protection off - they undo registry fixes at every policy refresh'
+        Detect = { foreach ($s in $PolFiles.Keys) {
+                Get-BadPolEntries 'Defender', 'Update', 'Security' $PolFiles[$s] | ForEach-Object {
+                    "${s}: $($_.Key)\$($_.Name) = $(if ($_.Type -eq 4 -and $_.Data.Length -ge 4) { [BitConverter]::ToInt32($_.Data, 0) } else { [Text.Encoding]::Unicode.GetString($_.Data).TrimEnd([char]0) })" } } }
+        Fix    = { foreach ($s in $PolFiles.Keys) { [void](Remove-BadPolEntries 'Defender', 'Update', 'Security' $PolFiles[$s]) } }
+    }
+    LsaPackages = @{
+        Label  = 'LSA packages that are not Microsoft files (a rogue Notification Package sees every new password in plain text)'
+        Detect = { Get-ExtraLsaPackages | ForEach-Object { "$($_.Kind): $($_.Name)  ($($_.File): $($_.Why))" } }
+        Fix    = { $lsa = 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa'
+            foreach ($x in Get-ExtraLsaPackages) {
+                $key = if ($x.Osc) { "$lsa\OSConfig" } else { $lsa }
+                $left = @(@((Get-ItemProperty $key -ErrorAction SilentlyContinue).($x.Value)) | Where-Object { $_ -and "$_".Trim('"').Trim() -ne $x.Name })
+                Set-ItemProperty $key $x.Value -Value ([string[]]$left) -Type MultiString
+                if (Test-Path -LiteralPath $x.File) { Move-ToQuarantine $x.File }
+                Ok "Removed LSA $($x.Kind) $($x.Name) (takes effect after a restart)" } }
+    }
+    ChromeSettings = @{
+        Label  = 'Chrome profiles with ad / privacy / safety settings left on or unsafe (fix writes them into each profile and as policy)'
+        Detect = { foreach ($f in Get-ChildItem 'C:\Users\*\AppData\Local\Google\Chrome\User Data\*\Preferences' -Force -ErrorAction SilentlyContinue) {
+                $bad = @(Get-ExtraChromeUnsafe $f.FullName); if ($bad) { "$($f.FullName): $($bad -join ', ')" } } }
+        Fix    = { Get-Process chrome -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 2
+            foreach ($f in Get-ChildItem 'C:\Users\*\AppData\Local\Google\Chrome\User Data\*\Preferences' -Force -ErrorAction SilentlyContinue) {
+                if (Set-ChromePrefs $f.FullName) { Ok "Chrome settings written to $($f.FullName)" } else { Warn "Chrome settings NOT written to $($f.FullName) - set them in chrome://settings by hand" } }
+            foreach ($k in $ChromeSafePolicy.Keys) { Set-Reg 'HKLM:\SOFTWARE\Policies\Google\Chrome' $k $ChromeSafePolicy[$k] "Chrome policy: $k = $($ChromeSafePolicy[$k])" } }
+    }
+    PowerSettings = @{
+        Label  = 'No password when the computer wakes, or Automatic Maintenance (scheduled scans and updates) disabled'
+        Detect = { if ((Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\Maintenance' -ErrorAction SilentlyContinue).MaintenanceDisabled -eq 1) { 'Automatic Maintenance is disabled' }
+            $q = "$(powercfg /q SCHEME_CURRENT SUB_NONE CONSOLELOCK 2>$null)"; if ($q -match 'Current AC Power Setting Index:\s*0x0+\b') { 'no password is asked when the computer wakes' } }
+        Fix    = { Remove-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\Maintenance' -Name MaintenanceDisabled -ErrorAction SilentlyContinue
+            # powercfg refuses while a policy value exists for the setting: set the plan first, the policy after.
+            Remove-Item 'HKLM:\SOFTWARE\Policies\Microsoft\Power\PowerSettings\0e796bdb-100d-47d6-a2d5-f7d2daa51f51' -Recurse -Force -ErrorAction SilentlyContinue
+            powercfg /setacvalueindex SCHEME_CURRENT SUB_NONE CONSOLELOCK 1 | Out-Null; powercfg /setdcvalueindex SCHEME_CURRENT SUB_NONE CONSOLELOCK 1 | Out-Null; powercfg /setactive SCHEME_CURRENT | Out-Null
+            Set-Reg 'HKLM:\SOFTWARE\Policies\Microsoft\Power\PowerSettings\0e796bdb-100d-47d6-a2d5-f7d2daa51f51' ACSettingIndex 1 'Password required on wake (plugged in)'
+            Set-Reg 'HKLM:\SOFTWARE\Policies\Microsoft\Power\PowerSettings\0e796bdb-100d-47d6-a2d5-f7d2daa51f51' DCSettingIndex 1 'Password required on wake (battery)'
+            Ok 'Automatic Maintenance enabled; password required on wake' }
+    }
+    DcDirectory = @{
+        Label  = 'Domain controller: directory settings an attacker uses (anyone may join computers, anonymous LDAP, Everyone in Pre-Windows 2000 access, users trusted for delegation, users who may copy every password hash with DCSync)'
+        Detect = { if (Get-Command Get-ADDomain -ErrorAction SilentlyContinue) { $d = Get-ADDomain; $dn = $d.DistinguishedName
+                $q = (Get-ADObject $dn -Properties 'ms-DS-MachineAccountQuota').'ms-DS-MachineAccountQuota'; if ($q -gt 0) { "any user may join $q computers to the domain (ms-DS-MachineAccountQuota)" }
+                $h = "$((Get-ADObject "CN=Directory Service,CN=Windows NT,CN=Services,CN=Configuration,$((Get-ADRootDSE).rootDomainNamingContext)" -Properties dsHeuristics).dsHeuristics)"
+                if ($h.Length -ge 7 -and $h[6] -eq '2') { "anonymous LDAP access is allowed (dsHeuristics = $h)" }
+                foreach ($m in @((Get-ADGroup 'S-1-5-32-554' -Properties member).member)) { if ($m -match 'CN=S-1-1-0,|CN=S-1-5-7,') { "Pre-Windows 2000 Compatible Access contains $(if ($m -match 'S-1-1-0') { 'Everyone' } else { 'Anonymous Logon' })" } }
+                Get-ADUser -Filter 'TrustedForDelegation -eq $true -or TrustedToAuthForDelegation -eq $true' | ForEach-Object { "user trusted for delegation: $($_.SamAccountName)" }
+                Get-ADUser -Filter 'DoesNotRequirePreAuth -eq $true' | ForEach-Object { "Kerberos pre-authentication not required (AS-REP roastable): $($_.SamAccountName)" }
+                Get-ExtraRoastableUsers | ForEach-Object { "user with a service principal name (Kerberoastable): $($_.SamAccountName) = $($_.ServicePrincipalName -join ', ')" }
+                Get-ExtraAdminSdHolderAces | ForEach-Object { "AdminSDHolder grants $($_.Rights) to user $($_.Who) (copied to every protected admin account and group)" }
+                Get-ExtraReplicationAces | Group-Object Who | ForEach-Object { "user $($_.Name) may copy every password hash from the domain (DCSync): $(($_.Group | ForEach-Object Right | Sort-Object -Unique) -join ', ') on $dn" } } }
+        Fix    = { $dn = (Get-ADDomain).DistinguishedName
+            try { Set-ADObject $dn -Replace @{ 'ms-DS-MachineAccountQuota' = 0 } -ErrorAction Stop; Ok 'Only administrators can join computers to the domain (quota 0)' } catch { Warn "Machine account quota: $($_.Exception.Message)" }
+            $ds = "CN=Directory Service,CN=Windows NT,CN=Services,CN=Configuration,$((Get-ADRootDSE).rootDomainNamingContext)"
+            if ("$((Get-ADObject $ds -Properties dsHeuristics).dsHeuristics)") { $r = @(Invoke-AsSystem "Set-ADObject '$ds' -Clear dsHeuristics; 'ok'"); if ($r -contains 'ok') { Ok 'Anonymous LDAP access off (dsHeuristics cleared)' } else { Warn "dsHeuristics: $($r -join ' ')" } }
+            $g = Get-ADGroup 'S-1-5-32-554' -Properties member
+            foreach ($m in @($g.member | Where-Object { $_ -match 'CN=S-1-1-0,|CN=S-1-5-7,' })) { $r = @(Invoke-AsSystem "Set-ADGroup 'S-1-5-32-554' -Remove @{ member = '$m' }; 'ok'"); if ($r -contains 'ok') { Ok "Removed $(($m -split ',')[0]) from Pre-Windows 2000 Compatible Access" } else { Warn "Pre-Windows 2000 group: $($r -join ' ')" } }
+            Get-ADUser -Filter 'TrustedForDelegation -eq $true -or TrustedToAuthForDelegation -eq $true' | ForEach-Object { Set-ADAccountControl $_ -TrustedForDelegation $false -TrustedToAuthForDelegation $false; Ok "Delegation removed from $($_.SamAccountName)" }
+            Get-ADUser -Filter 'DoesNotRequirePreAuth -eq $true' | ForEach-Object { Set-ADAccountControl $_ -DoesNotRequirePreAuth $false; Ok "Kerberos pre-authentication required for $($_.SamAccountName)" }
+            foreach ($u in Get-ExtraRoastableUsers) {
+                Set-ADUser $u -ServicePrincipalNames @{ Remove = @($u.ServicePrincipalName) }; Ok "Removed service principal names from user $($u.SamAccountName) ($($u.ServicePrincipalName -join ', '))" }
+            $rep = @(Get-ExtraReplicationAces)
+            if ($rep) {
+                $acl = Get-Acl "AD:\$dn"
+                foreach ($r in $rep) { [void]$acl.RemoveAccessRule($r.Ace) }
+                Set-Acl "AD:\$dn" $acl; Ok "Removed directory replication (DCSync) rights from $(@($rep | ForEach-Object Who | Sort-Object -Unique) -join ', ')" }
+            $bad = @(Get-ExtraAdminSdHolderAces)
+            if ($bad) {
+                # Remove the user's entries from AdminSDHolder and from every protected object SDProp already copied them to.
+                $dn = (Get-ADDomain).DistinguishedName
+                $targets = @("CN=AdminSDHolder,CN=System,$dn") + @(Get-ADObject -LDAPFilter '(adminCount=1)' | ForEach-Object { $_.DistinguishedName })
+                foreach ($t in $targets) {
+                    $acl = Get-Acl "AD:\$t"; $hit = $false
+                    foreach ($a in @($acl.Access | Where-Object { "$($_.IdentityReference)" -in @($bad | ForEach-Object { $_.Who }) -and -not $_.IsInherited })) { [void]$acl.RemoveAccessRule($a); $hit = $true }
+                    if ($hit) { Set-Acl "AD:\$t" $acl; Ok "Removed $(@($bad | ForEach-Object { $_.Who }) -join ', ') from the permissions of $t" }
+                } } }
+    }
+    DefaultProfile = @{
+        Label  = 'Default user profile (C:\Users\Default\NTUSER.DAT, copied into every new account) and the logon screen''s profile (HKEY_USERS\.DEFAULT, runs as SYSTEM): Run entries, screen savers or weakened settings'
+        Detect = { Invoke-ExtraProfileHives { param($what, $r) Get-ExtraDefaultProfile $r | ForEach-Object { "${what}: $($_.Key)\$($_.Name) = $($_.Value)" } } }
+        Fix    = { Invoke-ExtraProfileHives { param($what, $r) foreach ($b in @(Get-ExtraDefaultProfile $r)) {
+                    Remove-ItemProperty "$r\$($b.Key)" -Name $b.Name -ErrorAction SilentlyContinue
+                    if ($b.Kind -eq 'run') { $f = Get-ExtraCommandFile $b.Value; if ($f -and $f -notmatch '(?i)^C:\\(Windows|Program Files)' -and (Test-Path -LiteralPath $f)) { Move-ToQuarantine $f } }
+                    Ok "${what}: removed $($b.Key)\$($b.Name) ($($b.Value))" } } }
+    }
+    ComTasks = @{
+        Label  = 'Scheduled tasks (hidden ones too) whose action runs a COM handler DLL from outside Windows / Program Files'
+        Detect = { Get-ExtraComTasks | ForEach-Object { "$($_.Path)$(if ($_.Hidden) { ' [hidden]' }) -> COM class $($_.ClassId) -> $($_.Dll)" } }
+        Fix    = { $svc = New-Object -ComObject Schedule.Service; $svc.Connect()
+            foreach ($c in @(Get-ExtraComTasks)) {
+                try { $svc.GetFolder($c.Folder).DeleteTask($c.Name, 0) } catch { Invoke-ExtraAsSystem "schtasks.exe /delete /tn `"$($c.Path)`" /f" | Out-Null }
+                if (@(Get-ExtraComTasks | Where-Object { $_.Path -eq $c.Path })) { Warn "Could not remove scheduled task $($c.Path) - delete it in Task Scheduler (View > Show Hidden Tasks)"; continue }
+                Ok "Removed scheduled task $($c.Path) (COM handler $($c.ClassId) -> $($c.Dll))"
+                if (-not @(Get-ExtraComTasks | Where-Object { $_.ClassId -eq $c.ClassId })) {   # no other task uses the class
+                    foreach ($k in "HKLM:\SOFTWARE\Classes\CLSID\$($c.ClassId)", "HKLM:\SOFTWARE\WOW6432Node\Classes\CLSID\$($c.ClassId)") { if (Test-Path -LiteralPath $k) { Remove-Item -LiteralPath $k -Recurse -Force } }
+                    if (Test-Path -LiteralPath $c.Dll) { Move-ToQuarantine $c.Dll }
+                } } }
+    }
+    MozillaPrefs = @{
+        Label  = 'Firefox / Thunderbird preference files that weaken a security setting (mozilla.cfg and defaults\pref in the program folder, Thunderbird profiles)'
+        Detect = { Get-ExtraMozillaPrefs | ForEach-Object { "$($_.File) line $($_.Line): $($_.Key) = $($_.Value)" } }
+        Fix    = { Get-Process firefox, thunderbird -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 1
+            foreach ($g in @(Get-ExtraMozillaPrefs | Group-Object File)) {
+                $p = $g.Name; $t = [IO.File]::ReadAllText($p); $nl = if ($t -match "`r`n") { "`r`n" } else { "`n" }; $ls = $t -split "`r?`n"
+                foreach ($b in $g.Group) {
+                    $want = $MozillaSafePrefs[$b.Key] -replace '^>=', ''
+                    $ls[$b.Line - 1] = $ls[$b.Line - 1] -replace $MozPrefLine, ('${1}' + $want + '${4}')
+                    Ok "$p : $($b.Key) = $want (was $($b.Value))"
+                }
+                if (-not (Test-Path -LiteralPath "$p.cp-backup")) { Copy-Item -LiteralPath $p "$p.cp-backup" -Force }
+                [IO.File]::WriteAllText($p, ($ls -join $nl), (New-Object Text.UTF8Encoding($false)))
+            } }
+    }
+    LibreOfficeMacros = @{
+        Label  = 'LibreOffice macro security below High for a user (Tools > Options > Security > Macro Security)'
+        Detect = { Get-ExtraLibreOfficeMacros | ForEach-Object { "$($_.File): MacroSecurityLevel = $($_.Level) ($(@('Low', 'Medium')[$_.Level]))" } }
+        Fix    = { Get-Process soffice, soffice.bin -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 1
+            foreach ($f in @(Get-ExtraLibreOfficeMacros | ForEach-Object File | Sort-Object -Unique)) {
+                $t = [regex]::Replace([IO.File]::ReadAllText($f), $LoMacroItem, { param($m) if ([int]$m.Groups[2].Value -lt 2) { $m.Groups[1].Value + '3' + $m.Groups[3].Value } else { $m.Value } })
+                [IO.File]::WriteAllText($f, $t, (New-Object Text.UTF8Encoding($false))); Ok "LibreOffice macro security set to Very high in $f" } }
+    }
+}
+
+# Well-known public root CAs and Windows' own roots (anything else in Root is worth a look).
+$KnownRootCa = '(?i)Microsoft|DigiCert|VeriSign|Symantec|Thawte|GlobalSign|Entrust|GeoTrust|Comodo|Sectigo|USERTrust|AAA Certificate|Baltimore|' +
+    'Starfield|Go Daddy|ISRG|QuoVadis|IdenTrust|Certum|Amazon|Google Trust|AddTrust|Class 3 Public Primary|Copyright \(c\) 1997 Microsoft|' +
+    'Hotspot 2\.0|Network Solutions|SwissSign|T-TeleSec|Buypass|Actalis|Certigna|HARICA|SSL\.com|Trustwave|SecureTrust|Security Communication|XRamp|Autoridad|VMware|CFCA|GLOBALTRUST|Chunghwa|Hongkong Post|TWCA|SECOM|emSign|e-Szigno|NetLock|Atos|D-TRUST|TeliaSonera|Telia|OISTE|WISeKey|AffirmTrust|Izenpe|Firmaprofesional|ACCV|Microsec|UCA|GDCA|vTrus|BJCA|TrustCor|Staat der Nederlanden|Government|COMODO'
+
+# Registry roots that hold machine and per-user (loaded hives) software settings.
+function Get-ExtraSoftwareRoots {
+    'HKLM:\SOFTWARE'
+    Get-ChildItem Registry::HKEY_USERS -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -match '^S-1-5-21-[\d-]+$' } | ForEach-Object { "Registry::HKEY_USERS\$($_.PSChildName)\Software" }
+}
+function Get-ExtraForcedExtensions {
+    foreach ($r in Get-ExtraSoftwareRoots) {
+        $scope = if ($r -like 'HKLM*') { 'machine policy' } else { "user policy $(($r -split '\\')[1])" }
+        foreach ($b in @(@('Chrome', 'Policies\Google\Chrome'), @('Edge', 'Policies\Microsoft\Edge'), @('Brave', 'Policies\BraveSoftware\Brave'))) {
+            $k = "$r\$($b[1])\ExtensionInstallForcelist"
+            $p = Get-ItemProperty -LiteralPath $k -ErrorAction SilentlyContinue
+            if (-not $p) { continue }
+            foreach ($v in @($p.PSObject.Properties | Where-Object { $_.Name -notlike 'PS*' })) {
+                [pscustomobject]@{ Browser = $b[0]; Scope = $scope; Key = $k; Name = $v.Name; Value = "$($v.Value)" } }
+        }
+    }
+}
+# VBAWarnings 1 = enable all macros (safe: 2 = disabled with notification); blockcontentexecutionfrominternet 0 = macros
+# in internet files allowed (safe: 1). Looked for under every Office version and app, policy and per-user.
+function Get-ExtraOfficeMacros {
+    foreach ($r in Get-ExtraSoftwareRoots) {
+        foreach ($base in "$r\Policies\Microsoft\Office", "$r\Microsoft\Office") {
+            foreach ($sec in @(Get-ChildItem -LiteralPath $base -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -match '^\d+\.\d$' } |
+                    ForEach-Object { Get-ChildItem -LiteralPath $_.PSPath -ErrorAction SilentlyContinue } | ForEach-Object { "$($_.PSPath)\Security" })) {
+                $p = Get-ItemProperty -LiteralPath $sec -ErrorAction SilentlyContinue
+                if (-not $p) { continue }
+                if ("$($p.VBAWarnings)" -eq '1') { [pscustomobject]@{ Key = $sec; Name = 'VBAWarnings'; Value = 1; Safe = 2 } }
+                if ("$($p.blockcontentexecutionfrominternet)" -eq '0') { [pscustomobject]@{ Key = $sec; Name = 'blockcontentexecutionfrominternet'; Value = 0; Safe = 1 } }
+            }
+        }
+    }
+}
+# Run one command line as LocalSystem through a one-shot scheduled task (for what Windows refuses an admin's batch or
+# remote session, such as cancelling another account's BITS job). Returns the command's output.
+function Invoke-ExtraAsSystem([string]$Command, [int]$TimeoutSec = 60) {
+    $id = 'cp-sys-' + [guid]::NewGuid().ToString('N').Substring(0, 8); $out = Join-Path $env:ProgramData "$id.out"
+    try {
+        $a = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument "/c $Command > `"$out`" 2>&1"
+        Register-ScheduledTask -TaskName $id -Action $a -User 'SYSTEM' -RunLevel Highest -Force -ErrorAction Stop | Out-Null
+        Start-ScheduledTask -TaskName $id; $end = (Get-Date).AddSeconds($TimeoutSec)
+        do { Start-Sleep -Milliseconds 700; $t = Get-ScheduledTask -TaskName $id -ErrorAction SilentlyContinue } while ($t -and $t.State -eq 'Running' -and (Get-Date) -lt $end)
+        if (Test-Path -LiteralPath $out) { Get-Content -LiteralPath $out }
+    } catch { "ERROR: $($_.Exception.Message)" }
+    finally { Unregister-ScheduledTask -TaskName $id -Confirm:$false -ErrorAction SilentlyContinue; Remove-Item -LiteralPath $out -Force -ErrorAction SilentlyContinue }
+}
+# BITS jobs of every user that carry a notification command line (bitsadmin output is the same on every Windows
+# version PowerShell 5.1 runs on; Get-BitsTransfer does not show the command).
+function Get-ExtraBitsJobs {
+    $cur = $null
+    foreach ($l in @(bitsadmin.exe /list /allusers /verbose 2>$null)) {
+        if ($l -match '^GUID:\s*(\{[^}]+\})\s+DISPLAY:\s*''?(.*?)''?\s*$') { $cur = @{ Guid = $Matches[1]; Name = $Matches[2]; Owner = ''; Notify = '' } }
+        elseif ($cur -and $l -match '\bOWNER:\s*(.+)$') { $cur.Owner = $Matches[1].Trim() }
+        elseif ($cur -and $l -match '^NOTIFICATION COMMAND LINE:\s*(.+)$') {
+            $cur.Notify = $Matches[1].Trim()
+            if ($cur.Notify -and $cur.Notify -ne 'none') { [pscustomobject]$cur }
+        }
+    }
+}
+# Service ImagePaths like  C:\Program Files\Some App\svc.exe -k  without quotes (only paths that contain a space).
+function Get-ExtraUnquotedServices {
+    foreach ($k in Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Services' -ErrorAction SilentlyContinue) {
+        $p = "$((Get-ItemProperty $k.PSPath -ErrorAction SilentlyContinue).ImagePath)".Trim()
+        if (-not $p -or $p.StartsWith('"') -or $p -notmatch '^(?i)([a-z]:\\.*?\.exe)(.*)$') { continue }
+        $exe = $Matches[1]; $rest = $Matches[2]
+        if ($exe -notmatch ' ') { continue }
+        [pscustomobject]@{ Name = $k.PSChildName; Path = $p; Exe = $exe; Args = $rest }
+    }
+}
+# Service DACLs granting a broad group (Everyone, Authenticated Users, Users, Interactive, Anonymous) a right that lets
+# it take the service over: change config (DC), write DACL (WD), write owner (WO), delete (SD), generic all/write.
+$ExtraBroadSids = 'WD|AU|BU|IU|AN|S-1-1-0|S-1-5-11|S-1-5-32-545|S-1-5-4|S-1-5-7'
+function Get-ExtraWeakServices {
+    foreach ($svc in Get-Service -ErrorAction SilentlyContinue) {
+        $sd = "$(sc.exe sdshow $svc.Name 2>$null)".Trim()
+        if ($sd -notmatch '^D:') { continue }
+        $dacl, $sacl = $sd -split '(?=S:)', 2
+        $bad = @(); $keep = @()
+        foreach ($m in [regex]::Matches($dacl, '\(([^)]*)\)')) {
+            $f = $m.Groups[1].Value -split ';'
+            $danger = $f.Count -ge 6 -and $f[0] -eq 'A' -and $f[5] -match "^($ExtraBroadSids)$" -and
+                ($f[2] -match '^0x' -or ((($f[2] -split '(..)' | Where-Object { $_ }) | Where-Object { $_ -in 'DC', 'WD', 'WO', 'SD', 'GA', 'GW' })))
+            if ($danger) { $bad += "$($f[5]) ($($f[2]))" } else { $keep += $m.Value }
+        }
+        if ($bad) { [pscustomobject]@{ Name = $svc.Name; Bad = $bad; Fixed = 'D:' + ($keep -join '') + $(if ($sacl) { $sacl } else { '' }) } }
+    }
+}
+# Domain user accounts (not computers, not krbtgt) that carry a service principal name.
+function Get-ExtraRoastableUsers {
+    Get-ADUser -LDAPFilter '(servicePrincipalName=*)' -Properties ServicePrincipalName | Where-Object { $_.SamAccountName -ne 'krbtgt' }
+}
+# Allow entries on AdminSDHolder for individual user accounts. Windows only puts groups and well-known principals there,
+# and SDProp copies the object's permissions onto every protected admin account and group each hour.
+function Get-ExtraAdminSdHolderAces {
+    Import-Module ActiveDirectory -ErrorAction SilentlyContinue
+    $d = Get-ADDomain; $nb = $d.NetBIOSName
+    $users = @{}; Get-ADUser -Filter * | ForEach-Object { $users["$nb\$($_.SamAccountName)".ToLower()] = $true }
+    (Get-Acl "AD:\CN=AdminSDHolder,CN=System,$($d.DistinguishedName)").Access |
+        Where-Object { $_.AccessControlType -eq 'Allow' -and $users["$($_.IdentityReference)".ToLower()] -and "$($_.IdentityReference)" -notmatch '\\(Administrator|krbtgt)$' } |
+        ForEach-Object { [pscustomobject]@{ Who = "$($_.IdentityReference)"; Rights = "$($_.ActiveDirectoryRights)" } }
+}
+# Allow entries on the domain root for individual user accounts that give the directory-replication rights
+# (Replicating Directory Changes / ... All / ... In Filtered Set) or full control: enough to pull every password hash (DCSync).
+# Windows grants these only to domain controllers and the admin groups.
+function Get-ExtraReplicationAces {
+    Import-Module ActiveDirectory -ErrorAction SilentlyContinue
+    $d = Get-ADDomain; $nb = $d.NetBIOSName
+    $users = @{}; Get-ADUser -Filter * | ForEach-Object { $users["$nb\$($_.SamAccountName)".ToLower()] = $true }
+    $rights = @{ '1131f6aa-9c07-11d1-f79f-00c04fc2dcd2' = 'Replicating Directory Changes'; '1131f6ad-9c07-11d1-f79f-00c04fc2dcd2' = 'Replicating Directory Changes All'; '89e95b76-444d-4c62-991a-0facbeda640c' = 'Replicating Directory Changes In Filtered Set' }
+    (Get-Acl "AD:\$($d.DistinguishedName)").Access |
+        Where-Object { $_.AccessControlType -eq 'Allow' -and -not $_.IsInherited -and $users["$($_.IdentityReference)".ToLower()] -and "$($_.IdentityReference)" -notmatch '\\Administrator$' } |
+        ForEach-Object {
+            $r = if ($rights.ContainsKey("$($_.ObjectType)")) { $rights["$($_.ObjectType)"] }
+                 elseif ("$($_.ActiveDirectoryRights)" -match 'GenericAll|WriteDacl|WriteOwner') { "$($_.ActiveDirectoryRights)" }
+            if ($r) { [pscustomobject]@{ Who = "$($_.IdentityReference)"; Right = $r; Ace = $_ } } }
+}
+function Get-ExtraGroupMembers($g) {
+    try { @(([ADSI]"WinNT://$env:COMPUTERNAME/$g,group").psbase.Invoke('Members') | ForEach-Object { $_.GetType().InvokeMember('Name', 'GetProperty', $null, $_, $null) }) } catch { @() }
+}
+function Get-ExtraPortRules {
+    $p = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\FirewallRules' -ErrorAction SilentlyContinue
+    if (-not $p) { return }
+    foreach ($v in @($p.PSObject.Properties | Where-Object { $_.Name -notlike 'PS*' -and $_.Value -is [string] })) {
+        $f = @{}; foreach ($part in $v.Value -split '\|') { $i = $part.IndexOf('='); if ($i -gt 0) { $f[$part.Substring(0, $i)] = $part.Substring($i + 1) } }
+        # Windows' own rules carry a rule group (EmbedCtxt) or a service/app; our own rules start with "CP - ".
+        if ($f['Dir'] -ne 'In' -or $f['Action'] -ne 'Allow' -or $f['Active'] -ne 'TRUE' -or $f['App'] -or $f['Svc'] -or $f['EmbedCtxt'] -or -not $f['LPort'] -or "$($f['Name'])" -like 'CP - *') { continue }
+        $proto = switch ($f['Protocol']) { '6' { 'TCP' } '17' { 'UDP' } default { $f['Protocol'] } }
+        [pscustomobject]@{ Id = $v.Name; Name = $f['Name']; Port = $f['LPort']; Protocol = $proto }
+    }
+}
+function Get-ExtraProxy {
+    $keys = @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Internet Settings', 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\CurrentVersion\Internet Settings') +
+            @(Get-ChildItem 'Registry::HKEY_USERS' -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -match '^S-1-5-21-[\d-]+$' } | ForEach-Object { "$($_.PSPath)\Software\Microsoft\Windows\CurrentVersion\Internet Settings" })
+    foreach ($k in $keys) {
+        $p = Get-ItemProperty $k -ErrorAction SilentlyContinue
+        if ($p.ProxyEnable -eq 1 -or "$($p.ProxyServer)".Trim() -or "$($p.AutoConfigURL)".Trim()) { "$($k -replace '^.*::', '') : ProxyEnable=$($p.ProxyEnable) ProxyServer=$($p.ProxyServer) AutoConfigURL=$($p.AutoConfigURL)" }
+    }
+    $w = (netsh winhttp show proxy 2>$null) -join ' '
+    if ($w -match 'Proxy Server\(s\)\s*:\s*(\S+)') { "WinHTTP proxy: $($matches[1])" }
+}
+function Get-ExtraStoreGames {
+    $rx = if ($GamePattern) { $GamePattern } else { 'solitaire|minesweeper|mahjong|candy ?crush|bubble ?witch|farm ?heroes|minecraft|roblox|asphalt|march ?of ?empires|hidden ?city|royal ?revolt' }
+    Get-AppxPackage -AllUsers -ErrorAction SilentlyContinue | Where-Object {
+        $_.Name -match $rx -and $_.Name -notmatch 'XboxIdentityProvider|XboxSpeechToText|XboxGameCallableUI|XboxGameOverlay|XboxGamingOverlay|GamingApp|GamingServices|Xbox\.TCUI' -and -not $_.IsFramework -and
+        -not ((Get-Command Test-Required -ErrorAction SilentlyContinue) -and (Test-Required $_.Name))
+    }
+}
+# Replaces or appends each safe pref in a Firefox prefs.js (Firefox must be closed: it rewrites prefs.js on exit).
+function Set-FirefoxPrefs($Path) {
+    $t = Get-Content -LiteralPath $Path -Raw
+    foreach ($k in $FirefoxSafePrefs.Keys) {
+        $line = "user_pref(`"$k`", $($FirefoxSafePrefs[$k]));"
+        $rx = '(?m)^user_pref\("' + [regex]::Escape($k) + '",.*\);\s*$'
+        if ($t -match $rx) { $t = [regex]::Replace($t, $rx, $line) } else { $t = $t.TrimEnd() + "`n" + $line + "`n" }
+    }
+    [IO.File]::WriteAllText($Path, $t)
+}
+
+# LSA packages whose DLL is missing, unsigned or not signed by Microsoft. Windows' own are skipped by name.
+function Get-ExtraLsaPackages {
+    $lsa = 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa'; $own = 'scecli', 'rassfm', 'msv1_0', 'kerberos', 'wdigest', 'tspkg', 'pku2u', 'schannel', 'cloudap', 'livessp', 'negoexts', 'negotiate', 'ntlm'
+    foreach ($v in @(@($lsa, 'Notification Packages', $false), @($lsa, 'Authentication Packages', $false), @($lsa, 'Security Packages', $false), @("$lsa\OSConfig", 'Security Packages', $true))) {
+        foreach ($n in @((Get-ItemProperty $v[0] -ErrorAction SilentlyContinue).($v[1]))) {
+            $n = "$n".Trim('"').Trim(); if (-not $n -or $n -in $own) { continue }
+            $f = if ($n -match '\\') { $n } else { Join-Path $env:windir "System32\$($n -replace '\.dll$', '').dll" }
+            $why = if (-not (Test-Path -LiteralPath $f)) { 'file not found' } else { $s = Get-AuthenticodeSignature -LiteralPath $f -ErrorAction SilentlyContinue
+                if ($s.Status -ne 'Valid') { "signature $($s.Status)" } elseif ($s.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') { 'not signed by Microsoft' } }
+            if ($why) { [pscustomobject]@{ Kind = ($v[1] -replace 's$', ''); Value = $v[1]; Name = $n; File = $f; Why = $why; Osc = $v[2] } }
+        }
+    }
+}
+# Chrome keeps each profile's own settings in a JSON file. Policy overrides them while Chrome runs but does not
+# change the file, and a scoring engine may read the file: so the safe values are written there as well.
+$ChromeSafePrefs = @(
+    @('privacy_sandbox.m1.topics_enabled', $false, 'ad topics'), @('privacy_sandbox.m1.fledge_enabled', $false, 'site-suggested ads'), @('privacy_sandbox.m1.ad_measurement_enabled', $false, 'ad measurement'),
+    @('profile.default_content_setting_values.ads', 2, 'intrusive ads'), @('profile.default_content_setting_values.popups', 2, 'pop-ups'),
+    @('profile.default_content_setting_values.notifications', 2, 'notifications'), @('profile.default_content_setting_values.geolocation', 2, 'location'),
+    @('enable_do_not_track', $true, 'Do Not Track'), @('https_only_mode_enabled', $true, 'HTTPS-only'),
+    @('safebrowsing.enabled', $true, 'Safe Browsing'), @('safebrowsing.enhanced', $true, 'enhanced Safe Browsing'),
+    @('credentials_enable_service', $false, 'password saving'), @('credentials_enable_autosignin', $false, 'auto sign-in'),
+    @('profile.password_manager_enabled', $false, 'password manager'), @('profile.password_manager_leak_detection', $true, 'leak detection'),
+    @('autofill.profile_enabled', $false, 'address autofill'), @('autofill.credit_card_enabled', $false, 'card autofill'),
+    @('profile.cookie_controls_mode', 1, 'third-party cookies'), @('profile.block_third_party_cookies', $true, 'third-party cookies'),
+    @('download.prompt_for_download', $true, 'download prompt')
+)
+# Settings that are unsafe when simply absent (Chrome's default is the unsafe value); the rest only when set wrong.
+$ChromeUnsafeByDefault = 'privacy_sandbox.m1.topics_enabled', 'privacy_sandbox.m1.fledge_enabled', 'privacy_sandbox.m1.ad_measurement_enabled', 'credentials_enable_service', 'profile.block_third_party_cookies', 'enable_do_not_track'
+$ChromeSafePolicy = [ordered]@{ PrivacySandboxAdTopicsEnabled = 0; PrivacySandboxSiteEnabledAdsEnabled = 0; PrivacySandboxAdMeasurementEnabled = 0; PrivacySandboxPromptEnabled = 0
+    AdsSettingForIntrusiveAdsSites = 2; AbusiveExperienceInterventionEnforce = 1; DefaultPopupsSetting = 2; SafeBrowsingProtectionLevel = 2; PasswordManagerEnabled = 0
+    PasswordLeakDetectionEnabled = 1; BlockThirdPartyCookies = 1; PromptForDownloadLocation = 1; DownloadRestrictions = 1 }
+function Read-ChromePrefs($Path) {
+    Add-Type -AssemblyName System.Web.Extensions
+    $js = New-Object System.Web.Script.Serialization.JavaScriptSerializer; $js.MaxJsonLength = 268435456; $js.RecursionLimit = 500
+    , @($js, $js.DeserializeObject([IO.File]::ReadAllText($Path)))
+}
+function Get-ChromePref($Root, [string]$Key) {
+    $d = $Root
+    foreach ($k in $Key -split '\.') { if ($d -is [System.Collections.Generic.Dictionary[string, object]] -and $d.ContainsKey($k)) { $d = $d[$k] } else { return $null } }
+    , $d
+}
+function Get-ExtraChromeUnsafe($Path) {
+    $o = try { (Read-ChromePrefs $Path)[1] } catch { return }
+    foreach ($w in $ChromeSafePrefs) {
+        $v = Get-ChromePref $o $w[0]
+        if (($null -eq $v -and $w[0] -in $ChromeUnsafeByDefault) -or ($null -ne $v -and "$v" -ne "$($w[1])")) { $w[2] }
+    }
+}
+# Writes every safe value into one profile's Preferences file. Chrome must be closed. A copy is kept beside it.
+function Set-ChromePrefs($Path) {
+    try {
+        $r = Read-ChromePrefs $Path; $js = $r[0]; $o = $r[1]
+        foreach ($w in $ChromeSafePrefs) {
+            $parts = $w[0] -split '\.'; $d = $o
+            for ($i = 0; $i -lt $parts.Count - 1; $i++) {
+                if (-not $d.ContainsKey($parts[$i]) -or $d[$parts[$i]] -isnot [System.Collections.Generic.Dictionary[string, object]]) { $d[$parts[$i]] = [System.Collections.Generic.Dictionary[string, object]]::new() }
+                $d = $d[$parts[$i]]
+            }
+            $d[$parts[-1]] = $w[1].PSObject.BaseObject
+        }
+        $out = $js.Serialize($o); [void]$js.DeserializeObject($out)   # never write something Chrome cannot read back
+        if (-not (Test-Path "$Path.cp-backup")) { Copy-Item -LiteralPath $Path "$Path.cp-backup" -Force }
+        [IO.File]::WriteAllText($Path, $out, (New-Object Text.UTF8Encoding($false))); $true
+    } catch { $false }
+}
+
+# ---- Default user profile ----
+# C:\Users\Default\NTUSER.DAT is copied into every account at its first sign-in. Loaded under HKU for a moment, then unloaded.
+function Invoke-ExtraDefaultHive([scriptblock]$Do) {
+    $hive = "$env:SystemDrive\Users\Default\NTUSER.DAT"; $m = 'HKU\CP_DefaultProfile'
+    if (-not (Test-Path -LiteralPath $hive)) { return }
+    $o = & reg.exe load $m $hive 2>&1; if ($LASTEXITCODE) { throw "could not load the Default profile hive: $o" }
+    try { & $Do 'Registry::HKEY_USERS\CP_DefaultProfile' }
+    finally {   # the registry provider keeps handles until they are collected; unload fails while one is open
+        for ($i = 0; $i -lt 5; $i++) { [gc]::Collect(); [gc]::WaitForPendingFinalizers(); & reg.exe unload $m 2>&1 | Out-Null; if (-not $LASTEXITCODE) { break }; Start-Sleep 1 }
+    }
+}
+# Runs $Do for the Default profile hive (loaded for the call) and for HKEY_USERS\.DEFAULT (the logon screen, SYSTEM).
+function Invoke-ExtraProfileHives([scriptblock]$Each) {   # not $Do: inside Invoke-ExtraDefaultHive that name is its own parameter
+    Invoke-ExtraDefaultHive { param($r) & $Each 'Default profile' $r }
+    & $Each 'Logon screen (HKEY_USERS\.DEFAULT)' 'Registry::HKEY_USERS\.DEFAULT'
+}
+function Get-ExtraDefaultProfile($Root) {
+    # a screen saver outside Windows: the logon screen's runs as SYSTEM, the Default profile's in every new account
+    $scr = (Get-ItemProperty "$Root\Control Panel\Desktop" -ErrorAction SilentlyContinue).'SCRNSAVE.EXE'
+    if ($scr -and [Environment]::ExpandEnvironmentVariables("$scr") -notmatch "^$([regex]::Escape($env:windir))\\") {
+        [pscustomobject]@{ Key = 'Control Panel\Desktop'; Name = 'SCRNSAVE.EXE'; Value = "$scr"; Kind = 'run' } }
+    foreach ($rk in 'Run', 'RunOnce') {
+        $p = Get-ItemProperty "$Root\Software\Microsoft\Windows\CurrentVersion\$rk" -ErrorAction SilentlyContinue; if (-not $p) { continue }
+        foreach ($v in $p.PSObject.Properties | Where-Object { $_.Name -notmatch '^PS' }) {
+            if ($v.Name -eq 'OneDriveSetup' -and "$($v.Value)" -match '(?i)\\(System32|SysWOW64)\\OneDriveSetup\.exe') { continue }   # Windows' own first-sign-in entry
+            [pscustomobject]@{ Key = "Software\Microsoft\Windows\CurrentVersion\$rk"; Name = $v.Name; Value = "$($v.Value)"; Kind = 'run' }
+        }
+    }
+    # settings that are unsafe when set like this (absent = the safe Windows default)
+    foreach ($w in @(@('Software\Microsoft\Windows\CurrentVersion\Policies\Attachments', 'SaveZoneInformation', '^1$'),
+                     @('Software\Policies\Microsoft\Windows\Installer', 'AlwaysInstallElevated', '^[1-9]'),
+                     @('Software\Microsoft\Windows NT\CurrentVersion\Winlogon', 'Shell', '.'),
+                     @('Software\Microsoft\Windows\CurrentVersion\Policies\System', 'DisableTaskMgr', '^[1-9]'),
+                     @('Software\Microsoft\Windows\CurrentVersion\Policies\Associations', 'LowRiskFileTypes', '(?i)\.(exe|bat|cmd|ps1|vbs|js|scr|msi)\b'))) {
+        $v = (Get-ItemProperty "$Root\$($w[0])" -ErrorAction SilentlyContinue).($w[1])
+        if ($null -ne $v -and "$v" -match $w[2]) { [pscustomobject]@{ Key = $w[0]; Name = $w[1]; Value = "$v"; Kind = 'setting' } }
+    }
+}
+# The program a command line starts: the quoted part, or everything up to the first program extension.
+function Get-ExtraCommandFile([string]$Cmd) {
+    $c = [Environment]::ExpandEnvironmentVariables("$Cmd".Trim())
+    if ($c -match '^"([^"]+)"') { return $Matches[1] }
+    if ($c -match '(?i)^(.+?\.(exe|com|cmd|bat|ps1|vbs|js|dll|scr))(\s|$)') { return $Matches[1] }
+    ($c -split '\s+')[0]
+}
+
+# ---- Scheduled tasks with a COM handler action ----
+# The task host loads the class's DLL. Windows' own handlers live in the Windows folder or Program Files; a handler
+# DLL anywhere else is a persistence trick, often in a hidden task under \Microsoft\ where nobody looks.
+function Get-ExtraComTasks {
+    $svc = New-Object -ComObject Schedule.Service; $svc.Connect()
+    $roots = (@($env:windir, $env:ProgramFiles, ${env:ProgramFiles(x86)}) | Where-Object { $_ } | ForEach-Object { [regex]::Escape($_) }) -join '|'
+    $trusted = "(?i)^($roots)\\"
+    $todo = New-Object System.Collections.Generic.Queue[object]; $todo.Enqueue($svc.GetFolder('\'))
+    while ($todo.Count) {
+        $f = $todo.Dequeue()
+        foreach ($sub in @($f.GetFolders(0))) { $todo.Enqueue($sub) }
+        foreach ($t in @($f.GetTasks(1))) {   # 1 = hidden tasks too
+            $def = try { $t.Definition } catch { $null }; if (-not $def) { continue }
+            foreach ($a in @($def.Actions)) {
+                if ($a.Type -ne 5) { continue }   # 5 = COM handler
+                $id = "$($a.ClassId)"; $dll = $null
+                foreach ($k in "HKLM:\SOFTWARE\Classes\CLSID\$id\InprocServer32", "HKLM:\SOFTWARE\WOW6432Node\Classes\CLSID\$id\InprocServer32") {
+                    $v = (Get-ItemProperty -LiteralPath $k -ErrorAction SilentlyContinue).'(default)'
+                    if ($v) { $dll = [Environment]::ExpandEnvironmentVariables("$v".Trim().Trim('"')); break }
+                }
+                if ($dll -and $dll -notmatch $trusted) { [pscustomobject]@{ Folder = $f.Path; Name = $t.Name; Path = $t.Path; ClassId = $id; Dll = $dll; Hidden = [bool]$def.Settings.Hidden } }
+            }
+        }
+    }
+}
+
+# ---- Firefox / Thunderbird preference files ----
+# Security prefs and their safe value ('>=N': at least N). A pref line in any of the files sets it; mozilla.cfg's
+# lockPref() also greys it out in the options page.
+$MozillaSafePrefs = @{
+    'security.tls.version.min' = '>=3'; 'security.OCSP.enabled' = '>=1'
+    'browser.safebrowsing.malware.enabled' = 'true'; 'browser.safebrowsing.phishing.enabled' = 'true'; 'browser.safebrowsing.downloads.enabled' = 'true'
+    'xpinstall.signatures.required' = 'true'; 'dom.disable_open_during_load' = 'true'; 'app.update.auto' = 'true'
+    'mailnews.message_display.disable_remote_image' = 'true'; 'mail.phishing.detection.enabled' = 'true'; 'mailnews.display.html_as' = '>=1'
+}
+$MozPrefLine = '^(\s*(?:user_pref|pref|lockPref|defaultPref|sticky_pref)\s*\(\s*"([^"]+)"\s*,\s*)(.*?)(\s*\)\s*;?\s*(?://.*)?)$'
+function Get-ExtraMozillaPrefFiles {
+    foreach ($d in "$env:ProgramFiles\Mozilla Firefox", "${env:ProgramFiles(x86)}\Mozilla Firefox", "$env:ProgramFiles\Mozilla Thunderbird", "${env:ProgramFiles(x86)}\Mozilla Thunderbird") {
+        if (-not (Test-Path -LiteralPath $d)) { continue }
+        Get-ChildItem -LiteralPath $d -Filter *.cfg -File -ErrorAction SilentlyContinue
+        foreach ($sub in 'defaults\pref', 'browser\defaults\preferences') { Get-ChildItem -LiteralPath (Join-Path $d $sub) -Filter *.js -File -ErrorAction SilentlyContinue }
+    }
+    Get-ChildItem 'C:\Users\*\AppData\Roaming\Thunderbird\Profiles\*\prefs.js', 'C:\Users\*\AppData\Roaming\Thunderbird\Profiles\*\user.js' -Force -ErrorAction SilentlyContinue
+}
+function Get-ExtraMozillaPrefs {
+    foreach ($f in Get-ExtraMozillaPrefFiles) {
+        $i = 0
+        foreach ($l in [IO.File]::ReadAllLines($f.FullName)) {
+            $i++; if ($l -notmatch $MozPrefLine) { continue }
+            $k = $Matches[2]; $v = $Matches[3].Trim(); $want = $MozillaSafePrefs[$k]; if (-not $want) { continue }
+            $val = $v.Trim('"')
+            $bad = if ($want -match '^>=(\d+)$') { $n = 0; -not ([int]::TryParse($val, [ref]$n) -and $n -ge [int]$Matches[1]) } else { $val -ne $want }
+            if ($bad) { [pscustomobject]@{ File = $f.FullName; Line = $i; Key = $k; Value = $v } }
+        }
+    }
+}
+
+# ---- LibreOffice ----
+# Each user's options are in registrymodifications.xcu. Macro security: 0 Low (runs every macro), 1 Medium, 2 High (default), 3 Very high.
+$LoMacroItem = '(<item oor:path="/org\.openoffice\.Office\.Common/Security/Scripting">\s*<prop oor:name="MacroSecurityLevel"[^>]*>\s*<value>)(\d+)(</value>)'
+function Get-ExtraLibreOfficeMacros {
+    foreach ($f in Get-ChildItem 'C:\Users\*\AppData\Roaming\LibreOffice\*\user\registrymodifications.xcu' -Force -ErrorAction SilentlyContinue) {
+        foreach ($m in [regex]::Matches([IO.File]::ReadAllText($f.FullName), $LoMacroItem)) {
+            if ([int]$m.Groups[2].Value -lt 2) { [pscustomobject]@{ File = $f.FullName; Level = [int]$m.Groups[2].Value } }
+        }
+    }
+}
+
+# All extra findings: name, label, the lines found (empty = nothing found). Read-only.
+function Get-ExtraFindings {
+    foreach ($n in $Extras.Keys) {
+        $err = $null
+        $found = @(try { & $Extras[$n].Detect } catch { $err = ("$($_.Exception.Message)" -split "`r?`n")[0].Trim() }) | Where-Object { $_ }
+        [pscustomobject]@{ Name = $n; Label = $Extras[$n].Label; Found = $found; Error = $err }
+    }
+}
+# The run: fix only what the config's Fix list names AND what is actually found now.
+function Invoke-Extras {
+    $want = @($Cfg.Fix)
+    foreach ($n in $want) { if (-not $Extras.Contains("$n")) { Warn "config Fix: unknown name '$n' - one of: $($Extras.Keys -join ', ')" } }
+    foreach ($f in Get-ExtraFindings) {
+        if ($f.Error) { Warn "Extra finding $($f.Name): could not check ($($f.Error)) - look by hand" }
+        if (-not $f.Found) { continue }
+        if ($f.Name -notin $want) { foreach ($l in $f.Found) { Warn "Extra finding (add '$($f.Name)' to Fix to fix it): $($f.Label): $l" }; continue }
+        if (CanDestroy "fix $($f.Name)") { try { & $Extras[$f.Name].Fix } catch { Warn "$($f.Name) FAILED: $($_.Exception.Message)" } }
+    }
+}
