@@ -148,19 +148,16 @@ load_config() {
   for n in "${AUTHORIZED_ADMINS[@]}" "${AUTHORIZED_USERS[@]}"; do
     valid_name "$n" || { err "config: '$n' is not a valid user name (lower case, no spaces, no '(you)')"; exit 1; }
   done
-  # A package both to install and to remove: the remove list is the README decision (an INSTALL_PACKAGES line left
-  # over from the example kept a prohibited remote-desktop server and refused its removal). Install loses, loudly.
-  local p r keep=()
-  for p in "${INSTALL_PACKAGES[@]}"; do
-    for r in "${REMOVE_PACKAGES[@]}"; do [[ $p == "$r" ]] && { warn_once "config: $p is in INSTALL_PACKAGES and REMOVE_PACKAGES - it will be removed, not installed; fix config.conf"; continue 2; }; done
-    keep+=("$p")
+  # A package both to install (or keep) and to remove is a contradiction only the README can settle: picking either
+  # side can cost a penalty. Stop before anything changes and name it.
+  local p r bad=0
+  for p in "${INSTALL_PACKAGES[@]}" "${REQUIRED_PACKAGES[@]}"; do
+    for r in "${REMOVE_PACKAGES[@]}"; do
+      [[ $p == "$r" ]] && { err "config: $p is listed to install and remove; fix config.conf (INSTALL_PACKAGES/REQUIRED_PACKAGES vs REMOVE_PACKAGES)"; bad=1; }
+    done
   done
-  INSTALL_PACKAGES=("${keep[@]}")
-  for p in "${REQUIRED_PACKAGES[@]}"; do
-    for r in "${REMOVE_PACKAGES[@]}"; do [[ $p == "$r" ]] && err "config: $p is in REQUIRED_PACKAGES and REMOVE_PACKAGES - it is kept; fix config.conf"; done
-  done
+  if (( bad )); then is_apply && exit 1; report "config.conf contradicts itself (above): --apply will stop until it is fixed"; fi
 }
-warn_once() { [[ " ${_WARNED[*]} " == *" $1 "* ]] && return; _WARNED+=("$1"); echo "[CONFIG] $1" >&2; }
 
 cp_init() { # category "$@"
   CP_CAT=$1; shift

@@ -23,7 +23,7 @@ REQUIRED_SERVICES=(sshd)
 REQUIRED_PACKAGES=(firefox thunderbird perl)
 
 # ---- README: "Management now requires ... installed" (apt package names) ----
-# Only what the README asks to install. A package also in REMOVE_PACKAGES is removed, not installed.
+# Only what the README asks to install. A package also listed in REMOVE_PACKAGES stops --apply (fix the config).
 INSTALL_PACKAGES=()                # e.g. (x2goserver)
 
 # ---- Decisions you make after reading the audit ----
