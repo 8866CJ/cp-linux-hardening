@@ -1,0 +1,95 @@
+name: tests
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      mutation:
+        description: "run the mutation measurement (slow; runs the old test, which touches machine state, on the runner)"
+        type: boolean
+        default: false
+permissions:
+  contents: read
+
+jobs:
+  parse:
+    # Both PowerShell editions must load every script: the scripts target Windows PowerShell 5.1.
+    runs-on: windows-2022
+    strategy:
+      matrix:
+        shell: [powershell, pwsh]
+    defaults:
+      run:
+        shell: ${{ matrix.shell }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Parse every .ps1 and .psd1
+        run: |
+          $bad = 0
+          foreach ($f in Get-ChildItem -Recurse -Include *.ps1,*.psd1 -File | Where-Object { $_.FullName -notmatch '\\\.git\\' }) {
+              $e = $null
+              if ($f.Extension -eq '.psd1') { try { $null = Import-PowerShellDataFile $f.FullName } catch { "$($f.FullName): $($_.Exception.Message)"; $bad++ } ; continue }
+              [void][System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$null, [ref]$e)
+              if ($e) { $e | ForEach-Object { "$($f.FullName):$($_.Extent.StartLineNumber): $($_.Message)" }; $bad++ }
+          }
+          if ($bad) { exit 1 }
+      - name: PSScriptAnalyzer errors in the toolkit
+        run: |
+          Install-Module PSScriptAnalyzer -Force -Scope CurrentUser -SkipPublisherCheck
+          $r = Invoke-ScriptAnalyzer -Path windows -Recurse -Severity Error
+          $r | Format-Table RuleName, ScriptName, Line, Message -AutoSize | Out-String -Width 200
+          if ($r) { exit 1 }
+
+  pester:
+    runs-on: windows-2022
+    strategy:
+      fail-fast: false
+      matrix:
+        shell: [powershell, pwsh]
+    defaults:
+      run:
+        shell: ${{ matrix.shell }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Pester 5
+        run: Install-Module Pester -RequiredVersion 5.7.1 -Force -Scope CurrentUser -SkipPublisherCheck
+      - name: Suite (mocked host: nothing here changes the runner)
+        run: ./tests/Run-Pester.ps1
+      - name: The tests that existed before
+        run: ./windows/tests/Test-AuditPreview.ps1
+
+  real-windows:
+    # A GitHub-hosted Windows runner is a disposable VM: real accounts, real groups.
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - run: Install-Module Pester -RequiredVersion 5.7.1 -Force -Scope CurrentUser -SkipPublisherCheck
+        shell: pwsh
+      - run: New-Item -ItemType File C:\cp-test-sandbox -Force
+        shell: pwsh
+      - name: README contract against real local accounts
+        shell: pwsh
+        run: ./tests/Run-Pester.ps1 -Path tests/real
+
+  mutation:
+    if: github.event_name == 'workflow_dispatch' && inputs.mutation
+    runs-on: windows-2022
+    strategy:
+      fail-fast: false
+      matrix:
+        tests: [old, new]
+    steps:
+      - uses: actions/checkout@v4
+      - run: Install-Module Pester -RequiredVersion 5.7.1 -Force -Scope CurrentUser -SkipPublisherCheck
+        shell: pwsh
+      - name: Mutate the toolkit (same sample, same seed for both)
+        shell: pwsh
+        run: |
+          New-Item -ItemType File C:\cp-test-sandbox -Force | Out-Null
+          ./tests/mutation/Invoke-Mutation.ps1 -Tests ${{ matrix.tests }} -Sample 120 -Seed 1 -Workers 3 -TimeoutSec 600 -Out mut-${{ matrix.tests }}.json | Tee-Object mut-${{ matrix.tests }}.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mutation-${{ matrix.tests }}
+          path: |
+            mut-*.json
+            mut-*.txt
