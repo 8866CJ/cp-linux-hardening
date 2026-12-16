@@ -116,6 +116,15 @@ $Extras = [ordered]@{
         Fix    = { foreach ($m in Get-ExtraOfficeMacros) {
                 Set-ItemProperty -LiteralPath $m.Key -Name $m.Name -Value $m.Safe -Type DWord; Ok "Office: $($m.Name) = $($m.Safe) in $($m.Key -replace '^.*\\(Software|SOFTWARE)\\', '')" } }
     }
+    BitsJobs = @{
+        Label  = 'BITS transfer jobs (any user) that run a command when they finish or fail - a persistence trick that survives reboots'
+        Detect = { Get-ExtraBitsJobs | ForEach-Object { "$($_.Name) (owner $($_.Owner)): runs $($_.Notify)" } }
+        Fix    = { foreach ($j in Get-ExtraBitsJobs) {
+                Get-BitsTransfer -AllUsers -ErrorAction SilentlyContinue | Where-Object { "$($_.JobId)" -eq $j.Guid -or $_.DisplayName -eq $j.Name } | Remove-BitsTransfer -ErrorAction SilentlyContinue
+                foreach ($f in [regex]::Matches($j.Notify, '(?i)[a-z]:\\[^"<>|]+?\.(cmd|bat|ps1|vbs|js|exe)\b')) {
+                    if ($f.Value -notmatch '(?i)\\Windows\\System32\\cmd\.exe$' -and (Test-Path -LiteralPath $f.Value)) { Move-ToQuarantine $f.Value } }
+                Ok "Removed BITS job $($j.Name) (ran $($j.Notify))" } }
+    }
     UnquotedPaths = @{
         Label  = 'Services whose program path has spaces but no quotes (Windows would try C:\Program.exe first)'
         Detect = { Get-ExtraUnquotedServices | ForEach-Object { "$($_.Name): $($_.Path)" } }
@@ -351,6 +360,19 @@ function Get-ExtraOfficeMacros {
                 if ("$($p.VBAWarnings)" -eq '1') { [pscustomobject]@{ Key = $sec; Name = 'VBAWarnings'; Value = 1; Safe = 2 } }
                 if ("$($p.blockcontentexecutionfrominternet)" -eq '0') { [pscustomobject]@{ Key = $sec; Name = 'blockcontentexecutionfrominternet'; Value = 0; Safe = 1 } }
             }
+        }
+    }
+}
+# BITS jobs of every user that carry a notification command line (bitsadmin output is the same on every Windows
+# version PowerShell 5.1 runs on; Get-BitsTransfer does not show the command).
+function Get-ExtraBitsJobs {
+    $cur = $null
+    foreach ($l in @(bitsadmin.exe /list /allusers /verbose 2>$null)) {
+        if ($l -match '^GUID:\s*(\{[^}]+\})\s+DISPLAY:\s*''?(.*?)''?\s*$') { $cur = @{ Guid = $Matches[1]; Name = $Matches[2]; Owner = ''; Notify = '' } }
+        elseif ($cur -and $l -match '\bOWNER:\s*(.+)$') { $cur.Owner = $Matches[1].Trim() }
+        elseif ($cur -and $l -match '^NOTIFICATION COMMAND LINE:\s*(.+)$') {
+            $cur.Notify = $Matches[1].Trim()
+            if ($cur.Notify -and $cur.Notify -ne 'none') { [pscustomobject]$cur }
         }
     }
 }

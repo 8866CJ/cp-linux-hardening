@@ -84,6 +84,7 @@
     #   ServicePerms     take change-config / permission / owner rights on services away from Everyone, Users, Authenticated Users
     #   ForcedExtensions remove Chrome / Edge / Brave policies that force-install extensions
     #   OfficeMacros     Office: macros disabled with notification, macros in internet files blocked (policy and per-user)
+    #   BitsJobs         BITS jobs (any user) that run a command when they finish or fail (script quarantined)
     #   DcDirectory also removes service principal names from user accounts (Kerberoasting) and user entries on AdminSDHolder
     #   ChromeSettings   Chrome profiles with ad topics / ad measurement / unsafe privacy settings (written to the profile and as policy)
     #   PowerSettings    no password on wake, Automatic Maintenance disabled

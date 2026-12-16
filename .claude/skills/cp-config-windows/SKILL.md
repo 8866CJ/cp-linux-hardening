@@ -66,7 +66,7 @@ Never put README passwords in the file.
 
 ## Extra findings (`Fix`)
 
-The report's SYSTEM SUMMARY and `-Audit` list extra findings by name: `PrivGroups`, `PasswordRequired`, `Winlogon`, `AppInit`, `SilentExit`, `PortProxy`, `PsProfile`, `PortRules`, `RootCerts`, `Proxy`, `Firefox`, `EventLogs`, `LegalNotice`, `StoreGames`, `DcAdmins`, `DcUsers`, `DnsZones`, `DcDirectory`, `LsaPackages`, `NetshHelpers`, `AppCertDlls`, `UnquotedPaths`, `ServicePerms`, `ForcedExtensions`, `OfficeMacros`. A forced extension is never needed unless the README names it.
+The report's SYSTEM SUMMARY and `-Audit` list extra findings by name: `PrivGroups`, `PasswordRequired`, `Winlogon`, `AppInit`, `SilentExit`, `PortProxy`, `PsProfile`, `PortRules`, `RootCerts`, `Proxy`, `Firefox`, `EventLogs`, `LegalNotice`, `StoreGames`, `DcAdmins`, `DcUsers`, `DnsZones`, `DcDirectory`, `LsaPackages`, `NetshHelpers`, `AppCertDlls`, `UnquotedPaths`, `ServicePerms`, `ForcedExtensions`, `OfficeMacros`, `BitsJobs`. A forced extension is never needed unless the README names it.
 
 - Add a name to `Fix` only when the summary shows that finding and the README does not need it. No finding, no name.
 - `PrivGroups` keeps anyone the README's `Groups` lists in that group.
