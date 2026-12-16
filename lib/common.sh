@@ -449,7 +449,7 @@ pam_sane() { # structural check of a pam.d file; there is no official PAM valida
     /^[[:space:]]*(#|$)/ { next }
     $1 == "@include" { if (NF < 2) bad = 1; next }
     { t = $1; sub(/^-/, "", t); if (t !~ /^(auth|account|password|session)$/ || NF < 3) bad = 1 }
-    END { exit bad }' "$1" && grep -q 'pam_unix\.so' "$1"
+    END { exit bad }' "$1" && grep -qE 'pam_unix\.so|^[[:space:]]*@include[[:space:]]+common-' "$1"  # su, login... get pam_unix by @include
 }
 
 # Smallest value of key=N across active lines naming the module ("" if no such line, 0 if a line lacks the key).
