@@ -49,6 +49,9 @@ function Get-NewPassword {
 # Runs one step; any error it throws or prints is turned into a logged [!] warning so it lands in the error report.
 function Step($Name, [scriptblock]$Do) {
     Head $Name
+    # Config SkipSteps: wildcard patterns of step names (as printed) that this image must not run.
+    $skip = @($Cfg.SkipSteps | Where-Object { $_ -and $Name -like $_ })
+    if ($skip) { Info "Skipped: config SkipSteps '$($skip[0])'"; Add-Content $Log "[*] Skipped step $Name (SkipSteps '$($skip[0])')" -ErrorAction SilentlyContinue; return }
     $sw = [Diagnostics.Stopwatch]::StartNew()
     try {
         & $Do 2>&1 | ForEach-Object {
@@ -346,6 +349,14 @@ function Set-PasswordPolicy {
     # Don't lock yourself out if you ARE the built-in Administrator.
     if ($me.Identity.User.Value -notmatch '-500$') { $p.EnableAdminAccount = 0 }
     if ($Cfg.KeepGuest) { $p.EnableGuestAccount = 1 }   # README: the guest account must stay enabled
+    # Config PasswordPolicy overrides single values (README asks for e.g. a 10-character minimum or a 90-day maximum age).
+    $pp = $Cfg.PasswordPolicy
+    if ($pp -is [hashtable]) {
+        foreach ($k in @($pp.Keys)) {
+            if ($p.ContainsKey($k) -or $k -eq 'EnableAdminAccount') { $p[$k] = [int]$pp[$k]; Info "PasswordPolicy: $k = $($pp[$k]) (config)" }
+            else { Warn "config: PasswordPolicy '$k' is not a known setting ($(($p.Keys | Sort-Object) -join ', '))" }
+        }
+    }
     Set-SecPolicy $p
     net accounts | Write-Host
 }
@@ -1732,15 +1743,17 @@ function Use-CpConfig($Path) {
         WindowsUpdateMode = 4; InstallWindowsUpdates = $false; DisableOneDrive = $true
         QuarantineSensitiveInShares = $true; KeepPasswords = @(); ChangeAtLogon = @(); ForensicsAnswers = @{}; KeepGuest = $false
         Fix = @(); RemoveRootCerts = @(); LegalNoticeText = ''
+        SkipSteps = @(); PasswordPolicy = @{}
     }
     foreach ($k in @($c.Keys)) {
         if (-not $d.ContainsKey($k)) { Warn "config: unknown setting '$k' - check the spelling against cp-config.example.psd1" }
         $d[$k] = $c[$k]
     }
-    foreach ($k in 'Admins', 'Users', 'CriticalServices', 'RequiredApps', 'UpdateApps', 'KeepShares', 'RemoveSoftware', 'RemoveFiles', 'ScanRoots', 'KeepPaths', 'Shares', 'Fix', 'RemoveRootCerts') {
+    foreach ($k in 'Admins', 'Users', 'CriticalServices', 'RequiredApps', 'UpdateApps', 'KeepShares', 'RemoveSoftware', 'RemoveFiles', 'ScanRoots', 'KeepPaths', 'Shares', 'Fix', 'RemoveRootCerts', 'SkipSteps') {
         $d[$k] = @($d[$k] | Where-Object { $_ })
     }
     if (-not $d.Groups) { $d.Groups = @{} }
+    if ($d.PasswordPolicy -isnot [hashtable]) { Warn 'config: PasswordPolicy must be a hashtable like @{ MinimumPasswordLength = 10 } - ignored'; $d.PasswordPolicy = @{} }
     # RemoteDesktop takes required / off / leave; also accept the obvious words (disabled, no, false, enabled, yes, true).
     $d.RemoteDesktop = switch -Regex ("$($d.RemoteDesktop)".Trim()) {
         '^(req|y|enabl|true|on$|keep)' { 'required'; break }

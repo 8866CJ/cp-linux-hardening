@@ -94,6 +94,11 @@
     NewPassword = ''         # '' = generate one
     KeepPasswords = @()      # README accounts whose password the README gives ("maren - password: ...") - never reset
     ChangeAtLogon = @()      # README: "make sure X has to choose a new password the next time they log in"
+    # Single password/lockout values the README asks for; anything left out keeps the toolkit default:
+    #   MinimumPasswordLength 14  MaximumPasswordAge 60  MinimumPasswordAge 1  PasswordHistorySize 24  PasswordComplexity 1
+    #   ClearTextPassword 0  LockoutBadCount 5  LockoutDuration 30  ResetLockoutCount 30  ForceLogoffWhenHourExpire 1
+    #   LSAAnonymousNameLookup 0  EnableGuestAccount 0 (use KeepGuest instead)  EnableAdminAccount 0
+    PasswordPolicy = @{}     # e.g. @{ MinimumPasswordLength = 10; MaximumPasswordAge = 90 }
 
     # ---- Windows Update ----
     WindowsUpdateMode = 4          # 4 = download and install automatically, 3 = download and ask, 2 = notify only
@@ -103,4 +108,9 @@
     DisableOneDrive = $true              # $false if the README needs OneDrive
     QuarantineSensitiveInShares = $true  # move files containing passwords out of README shares (to C:\cp-quarantine)
     ScanRoots = @()                      # @() = whole system drive except Windows and Program Files
+
+    # ---- Steps the README forbids (rare) ----
+    # Wildcard patterns of step names exactly as CP-Run prints them ("--- Network adapters ---"), e.g. 'Network adapters',
+    # 'Windows Update policy', 'Windows features*', 'Prohibited files*'. A skipped step changes nothing and is logged.
+    SkipSteps = @()
 }
