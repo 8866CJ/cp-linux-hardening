@@ -132,8 +132,13 @@ load_config() {
   # The config is sourced as root, so refuse one that another user could have written.
   local owner mode
   owner=$(stat -c %U "$CP_CONFIG"); mode=$(stat -c %a "$CP_CONFIG")
-  if [[ $owner != root && $owner != "${SUDO_USER:-root}" ]] || (( 8#$mode & 8#002 )); then
-    err "$CP_CONFIG is owned by '$owner' with mode $mode - it must belong to you or root and not be world-writable"; exit 1
+  if [[ $owner != root && $owner != "${SUDO_USER:-root}" ]]; then
+    err "$CP_CONFIG is owned by '$owner' with mode $mode - it must belong to you or root"; exit 1
+  fi
+  # Yours but group/world-writable: an image with a planted umask 000 makes every file you save 666. Tightened
+  # (chmod go-w) instead of refusing, which stopped every module on a practice image.
+  if (( 8#$mode & 8#022 )); then
+    chmod go-w "$CP_CONFIG" && echo "[CONFIG] $CP_CONFIG was mode $mode (writable by others - is the umask planted?); now $(stat -c %a "$CP_CONFIG")" >&2
   fi
   if ! bash -n "$CP_CONFIG" 2>>"$CP_LOG"; then err "$CP_CONFIG has a bash syntax error"; exit 1; fi
   # shellcheck disable=SC1090
