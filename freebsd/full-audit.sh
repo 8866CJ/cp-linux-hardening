@@ -184,18 +184,22 @@ done <"$TMPD/exec"
 info "-- files changed after the install (newest 80 that no package owns; full list in the log)"
 awk -F'\t' -v t=$((inst + 3600)) '$1 > t && $9=="Regular File" {p=$10; for(i=11;i<=NF;i++) p=p "\t" $i; print $1 "\t" p}' "$TMPD/inv" | sort -n >"$TMPD/changed"
 info "$(wc -l <"$TMPD/changed" | tr -d ' ') files changed after $(fdate $((inst + 3600)))"
+# Package files are taken out with one join against the package file list (a per-file check took over 30 minutes
+# when the desktop was installed after the base system).
+pkg query -a '%Fp' 2>/dev/null >"$TMPD/pkgfiles"
+awk -F'\t' 'NR==FNR { own[$0]=1; next } !(($2) in own)' "$TMPD/pkgfiles" "$TMPD/changed" >"$TMPD/changed-nopkg"
+info "$(wc -l <"$TMPD/changed-nopkg" | tr -d ' ') of them belong to no package"
 n=0
-tail -r "$TMPD/changed" | while IFS=$'\t' read -r m p; do
+tail -r "$TMPD/changed-nopkg" | while IFS=$'\t' read -r m p; do
   case $p in /var/log/*|/var/db/*|/var/run/*|/var/tmp/*|/tmp/*|/var/mail/*|/var/spool/*|/var/cache/*|/var/backups/*|*/.cache/*|*/.local/share/*|*/.mozilla/*|*/.config/xfce4/*|*/.config/pulse/*|*/.xsession-errors*|*/.ICEauthority|*/.Xauthority|/boot/entropy|/var/db/entropy/*|/etc/pwd.db|/etc/spwd.db|/etc/login.conf.db|/etc/mail/*.db|/etc/aliases.db|/root/cp-*|/root/.cp-*) continue ;; esac
   is_protected_path "$p" && continue
-  is_pkg_file "$p" && continue
   printf '%s\t%s\n' "$m" "$p"
 done | head -80 >"$TMPD/changed-top"
 while IFS=$'\t' read -r m p; do
   line "$(fdate "$m")  $p"
   case $p in /etc/*|/usr/local/etc/*|/boot/*|/root/*|/opt/*|/usr/bin/*|/usr/sbin/*|/bin/*|/sbin/*|/usr/lib/*|/lib/*) flag 2 "changed after the install, from no package: $p ($(fdate "$m"))" ;; esac
 done <"$TMPD/changed-top"
-cut -f2- "$TMPD/changed" >>"$CP_LOG"
+cut -f2- "$TMPD/changed-nopkg" >>"$CP_LOG"
 
 info "-- media, archives, scripts and tools in user, web, temp and service directories (Hunt)"
 MEDIA_RE='\.(mp3|mp4|m4a|m4v|wav|wma|wmv|avi|mkv|mov|flac|aac|ogg|oga|ogv|opus|flv|webm|mpg|mpeg|3gp|aiff|mid|midi)$'

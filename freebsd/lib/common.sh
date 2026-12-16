@@ -416,10 +416,13 @@ is_pkg_file() {
   if (( ! _PKG_LOADED )); then
     local t; t=$(mktemp)
     pkg query -a '%Fp' >"$t" 2>/dev/null
-    while IFS= read -r l; do _PKG_FILES[$l]=1; done <"$t"
+    mapfile -t _pl <"$t"; for l in "${_pl[@]}"; do _PKG_FILES[$l]=1; done; unset _pl
     rm -f "$t"
     _PKG_LOADED=1
   fi
+  # Fast path: the path as given (no realpath fork); a full audit asks about 100 000+ paths.
+  [[ -n ${_PKG_FILES[$1]:-} ]] && return 0
+  case $1 in /usr/local/*|/usr/bin/*|/usr/sbin/*|/usr/lib/*|/usr/libexec/*|/usr/share/*|/bin/*|/sbin/*|/lib/*|/libexec/*|/etc/*|/boot/*) [[ ! -L ${1%/*} ]] && return 1 ;; esac
   _path_spellings "$1"
   for c in "${SPELLINGS[@]}"; do [[ -n $c && -n ${_PKG_FILES[$c]:-} ]] && return 0; done
   return 1
