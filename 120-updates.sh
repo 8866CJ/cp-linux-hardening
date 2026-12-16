@@ -66,26 +66,54 @@ while IFS= read -r -d '' f; do
   fix "$f: comment out the package source with apt's signature checks turned off (trusted=yes)" src_off "$f"
 done < <(find /etc/apt/sources.list /etc/apt/sources.list.d -maxdepth 1 -type f -name '*.list' -print0 2>/dev/null)
 
-section "Install updates"
-if ! is_apply; then
-  apt-get update >>"$CP_LOG" 2>&1 || report "apt-get update reported errors (see log) - fix the sources first"
-  n=$(apt-get -s full-upgrade 2>/dev/null | grep -c '^Inst ')
-  if (( n )); then would "install $n pending package update(s) with apt-get full-upgrade (asks first; can take 10-30 minutes)"
-  else ok "no pending package updates"; fi
-else
-  apt-get update >>"$CP_LOG" 2>&1 || report "apt-get update reported errors (see log) - fix the sources first"
-  n=$(apt-get -s full-upgrade 2>/dev/null | grep -c '^Inst ')
-  if (( n == 0 )); then ok "no pending package updates"
-  elif ! apt_safe full-upgrade; then err "full-upgrade would remove a required package - not run; upgrade packages one at a time by hand"
-  elif confirm "Install $n package update(s) now? It can take 10-30 minutes; do it last."; then
-    info "running apt-get full-upgrade, keeping your current config files (--force-confold)..."
-    DEBIAN_FRONTEND=noninteractive apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold full-upgrade 2>&1 | tee -a "$CP_LOG" | grep -E '^(Setting up|E:|W:)'
-    if (( PIPESTATUS[0] == 0 )); then changed "installed $n package update(s)"; else err "apt-get full-upgrade failed (see log)"; fi
-    # Only matters when SSH is meant to run (a disabled or removed sshd may have no host keys).
-    if command -v sshd >/dev/null && { is_protected_service ssh || systemctl is-enabled --quiet ssh 2>/dev/null; }; then
-      sshd -t 2>>"$CP_LOG" || err "sshd -t fails after the upgrade - check /etc/ssh/sshd_config"
-    fi
-  fi
+section "Install updates (UPGRADE_MODE=${UPGRADE_MODE:-targeted})"
+# targeted (default): only the packages a README or scoring asks about - the security-sensitive programs below, the
+#   README's REQUIRED_PACKAGES and UPGRADE_PACKAGES - with apt-get install --only-upgrade. Minutes, not an hour.
+# full: apt-get full-upgrade of everything (an old Mint image: ~600 packages, 60-90 minutes).
+# none: report only.
+UPGRADE_CORE=(firefox firefox-esr thunderbird openssh-server openssh-client sudo bash openssl libssl3 libssl1.1 ca-certificates
+              policykit-1 polkitd pkexec libpolkit-gobject-1-0 apt dpkg login passwd libpam-modules libc6 libc-bin tzdata
+              samba apache2 nginx vsftpd postfix bind9 mariadb-server mysql-server php libreoffice-core curl wget git
+              openvpn xrdp cups)
+upg_candidates() { # installed packages from the lists that have an update
+  local p want=() seen=" "
+  for p in "${UPGRADE_CORE[@]}" "${REQUIRED_PACKAGES[@]}" "${UPGRADE_PACKAGES[@]}"; do
+    [[ $seen == *" $p "* ]] && continue; seen+="$p "
+    dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q 'install ok installed' && want+=("$p")
+  done
+  (( ${#want[@]} )) || return 0
+  apt-get -s install --only-upgrade "${want[@]}" 2>/dev/null | awk '/^Inst /{print $2}' | sort -u
+}
+mode=${UPGRADE_MODE:-targeted}
+if is_apply; then apt-get update >>"$CP_LOG" 2>&1 || report "apt-get update reported errors (see log) - fix the sources first"; fi
+nall=$(apt-get -s full-upgrade 2>/dev/null | grep -c '^Inst ')
+case ${mode,,} in
+  full)
+    if (( nall == 0 )); then ok "no pending package updates"
+    elif ! is_apply; then would "install $nall pending package update(s) with apt-get full-upgrade (UPGRADE_MODE=full; can take an hour)"
+    elif ! apt_safe full-upgrade; then err "full-upgrade would remove a required package - not run; upgrade packages one at a time by hand"
+    elif confirm "Install $nall package update(s) now? It can take an hour on an old image; do it last."; then
+      info "running apt-get full-upgrade, keeping your current config files (--force-confold)..."
+      apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold full-upgrade 2>&1 | tee -a "$CP_LOG" | grep -E '^(Setting up|E:|W:)'
+      if (( PIPESTATUS[0] == 0 )); then changed "installed $nall package update(s)"; else err "apt-get full-upgrade failed (see log)"; fi
+    fi ;;
+  none)
+    (( nall )) && report "$nall package update(s) pending (UPGRADE_MODE=none)" || ok "no pending package updates" ;;
+  *)
+    mapfile -t cand < <(upg_candidates)
+    if (( ${#cand[@]} == 0 )); then ok "the security-sensitive and README packages are up to date ($nall other update(s) pending; UPGRADE_MODE=full installs everything)"
+    elif ! is_apply; then would "upgrade ${#cand[@]} package(s): ${cand[*]}"
+    elif ! apt_safe install --only-upgrade "${cand[@]}"; then err "upgrading ${cand[*]} would remove a required package - not run"
+    else
+      info "upgrading ${#cand[@]} package(s) and their dependencies: ${cand[*]}"
+      apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold install --only-upgrade "${cand[@]}" 2>&1 | tee -a "$CP_LOG" | grep -E '^(Setting up|E:|W:)'
+      if (( PIPESTATUS[0] == 0 )); then changed "upgraded ${cand[*]}"; else err "apt-get install --only-upgrade failed (see log)"; fi
+      left=$(apt-get -s full-upgrade 2>/dev/null | grep -c '^Inst ')
+      (( left )) && report "$left other package update(s) left for later (UPGRADE_MODE=full, or apt-get full-upgrade after the round's fixes)"
+    fi ;;
+esac
+if is_apply && command -v sshd >/dev/null && { is_protected_service ssh || systemctl is-enabled --quiet ssh 2>/dev/null; }; then
+  sshd -t 2>>"$CP_LOG" || err "sshd -t fails after the upgrade - check /etc/ssh/sshd_config"
 fi
 if command -v snap >/dev/null; then
   pend=$(snap refresh --list 2>/dev/null | tail -n +2 | awk '{print $1}' | tr '\n' ' ')
