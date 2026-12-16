@@ -4,3 +4,4 @@
 *.pdf
 *.tar.gz
 /freebsd/config.conf
+__pycache__/
