@@ -70,7 +70,8 @@ section "sshd command-line overrides (sshd_flags, rc.conf and rc.conf.d/sshd)"
 # "-o Key=value" on sshd's command line beats sshd_config (a planted -o PermitRootLogin=yes undid the config).
 sf=$(rc_get sshd_flags 2>/dev/null)
 if [[ $sf =~ (^|[[:space:]])-[of] ]]; then
-  if [[ ${SSH_HARDEN,,} == no ]]; then report "sshd_flags=\"$sf\" overrides sshd_config on the command line"
+  # Not tied to SSH_HARDEN: a command-line override is a planted backdoor, not a setting a README asks for.
+  if [[ ${SSHD_FLAGS_FIX:-yes} == no ]]; then report "sshd_flags=\"$sf\" overrides sshd_config on the command line"
   else
     fix "sshd_flags=\"\" (was \"$sf\": command-line options override sshd_config)" rc_set sshd_flags "" &&
       is_apply && fix "restart sshd" service sshd restart

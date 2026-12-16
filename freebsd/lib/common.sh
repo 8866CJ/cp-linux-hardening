@@ -318,7 +318,10 @@ kv_eq_set() { # file key value
 # logincap_get file class cap -> value of cap in that class ("" if absent; "true" for a bare boolean)
 logincap_get() {
   awk -v cls="$2" -v cap="$3" '
-    function flush() { if (inc) { n = split(buf, f, ":"); for (i = 2; i <= n; i++) { x = f[i]; gsub(/^[ \t\\]+|[ \t\\]+$/, "", x)
+    # getcap(3): the FIRST occurrence of a capability in a record wins (a planted ":umask=000:" above the stock
+    # ":umask=022:" is the one login uses), so later ones are ignored.
+    function flush() { if (inc) { n = split(buf, f, ":"); for (i = 2; i <= n && !got; i++) { x = f[i]; gsub(/^[ \t\\]+|[ \t\\]+$/, "", x)
+                         if (x == cap || index(x, cap "=") == 1 || index(x, cap "#") == 1) got = 1
                          if (x == cap) val = "true"; else if (index(x, cap "=") == 1) { val = substr(x, length(cap) + 2) } else if (index(x, cap "#") == 1) { val = substr(x, length(cap) + 2) } } }
                        buf = ""; inc = 0 }
     /^[ \t]*#/ { next }

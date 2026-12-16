@@ -328,11 +328,12 @@ def s_log_host(q):
             continue
         for h in HOST_RE.findall(line):
             hl = h.lower()
-            if re.match(r"(org|com|net|io|de|uk)\.[a-z0-9-]+\.", hl):  # reverse-DNS D-Bus/app names (org.freedesktop.X)
+            if re.match(r"(org|com|net|io|de|uk|edu|gov)\.[a-z0-9-]+(\.|$)", hl) or "freedesktop" in hl:  # reverse-DNS D-Bus/app names
                 continue
             if hl in me or IGNORE_HOSTS.search(hl) or re.fullmatch(r"[\d.]+", hl) or re.search(r"\.(service|socket|timer|conf|txt|log|sh|py|so|gz|d|jpg|png|fits|tif|pem|crt)$", hl):
                 continue
-            score = 1 + sum(1 for w in words if w in line.lower())
+            score = 1 + sum(1 for w in words if w in line.lower()) \
+                + (2 if re.search(r"\b(to|@|host[=:]?|dest(ination)?[=:]?|server[=:]?)\s*" + re.escape(h), line, re.I) else 0)
             cands[hl] = max(cands.get(hl, 0), score)
     if not cands:
         return [], "no host name next to a copy/relay/send verb in the system logs"
