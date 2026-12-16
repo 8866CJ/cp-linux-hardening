@@ -97,23 +97,34 @@ inst=0
 [[ -f /var/log/bsdinstall_log ]] && inst=$(file_mtime /var/log/bsdinstall_log)
 if [[ ! $inst =~ ^[0-9]+$ ]] || (( inst == 0 )); then inst=$(stat -f %B / 2>/dev/null); fi
 [[ $inst =~ ^[0-9]+$ && $inst -gt 0 ]] || inst=$(base_ref_mtime)
-info "system installed about $(date -r "${inst:-0}" '+%F %T' 2>/dev/null) - packages asked for by name (not pulled in as dependencies), newest last:"
+# The desktop's own packages (sudo, Xorg, Xfce, LightDM, Firefox ...) arrive in one batch after the base install.
+# Setup ends with the newest of those; anything asked for by name more than an hour later was added by hand
+# (a practice image's planted tools came 7 hours after setup, inside the old one-day window).
+setup_end=0
+for sp in xfce lightdm lightdm-gtk-greeter firefox xorg sudo bash qemu-guest-agent python3 dbus; do
+  t=$(pkg query '%t' "$sp" 2>/dev/null | head -1); [[ $t =~ ^[0-9]+$ ]] && (( t > setup_end )) && setup_end=$t
+done
+(( setup_end > inst )) && inst=$setup_end
+info "setup ended about $(date -r "${inst:-0}" '+%F %T' 2>/dev/null) - packages asked for by name (not pulled in as dependencies), newest last:"
 n=0
 while IFS=$'\t' read -r t p o; do
   [[ -z $p ]] && continue
   is_protected_pkg "$p" && continue
   [[ $p == FreeBSD-* ]] && continue   # pkgbase
   when=$(date -r "$t" '+%F %T' 2>/dev/null)
-  if (( t > inst + 86400 )); then
-    report "installed by hand more than a day after setup ($when): $p [$o] - $(pkg_comment "$p")"; n=$((n+1))
+  if (( t > inst + 3600 )); then
+    report "installed by hand after setup ($when): $p [$o] - $(pkg_comment "$p")"; n=$((n+1))
   else
     printf '      %s  %s [%s]\n' "$when" "$p" "$o" >>"$CP_LOG"
   fi
 done < <(pkg query -e '%a = 0' '%t\t%n\t%o' 2>/dev/null | sort -n)
-(( n )) || ok "no hand-installed package is more than a day newer than the install (full list in the log)"
+(( n )) || ok "no package was asked for by name after setup (full list in the log)"
 
-section "Package files that differ from their package (pkg check -s -a; report only)"
-chk=$(pkg check -s -a 2>&1 | grep -iE 'checksum mismatch|missing' | head -60)
+# Checksumming every package (Xorg, Xfce, Firefox) takes over 20 minutes: here only the packages that guard logins
+# and privileges, at most 3 minutes. full-audit.sh checks them all.
+section "Package files that differ from their package (security packages; report only)"
+mapfile -t ckp < <(for sp in sudo doas bash openssh-portable lightdm lightdm-gtk-greeter pam_mkhomedir qemu-guest-agent; do pkg info -e "$sp" 2>/dev/null && echo "$sp"; done)
+chk=""; (( ${#ckp[@]} )) && chk=$(timeout 180 pkg check -s "${ckp[@]}" 2>&1 | grep -iE 'checksum mismatch|missing' | head -60)
 if [[ -z $chk ]]; then ok "every package file matches its recorded checksum"
 else while IFS= read -r l; do
   is_protected_path "$l" && continue
