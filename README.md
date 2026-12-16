@@ -1,16 +1,17 @@
 # CyberPatriot Linux hardening scripts
 
-Bash scripts for Ubuntu 22.04 / 24.04, Linux Mint 21 and Debian 12 practice and competition prep.
+Bash scripts for Ubuntu 22.04 / 24.04, Linux Mint 21 / 22 and Debian 12 practice and competition prep, with a separate set for FreeBSD 14 / 15 in `freebsd/` (see "FreeBSD" below).
 
-**Debian 12 has had one real run** (CP19 Training Round 2: 75 on the first pass, 100 after three script fixes; see `coverage.md`). It uses the same tools as Ubuntu (apt, PAM with `pam-auth-update`, systemd, `sudo` group), so the modules run unchanged. Known differences the scripts account for: GDM settings live in `/etc/gdm3/daemon.conf`; login events are in the journal rather than `/var/log/auth.log`; `ufw` is not installed by default (module 40 installs it); the browser package is `firefox-esr`; package sources may be in `/etc/apt/sources.list.d/debian.sources`. Things to watch on a Debian image: `sudo` may not be installed or the `(you)` account may not be in the `sudo` group; root often has a real password, which is only reported; and the lockout recipe used is the Ubuntu one.
+**Debian 12 and Mint 21 differences.** Debian uses the same tools as Ubuntu (apt, PAM with `pam-auth-update`, systemd, `sudo` group), so the modules run unchanged. Known differences the scripts account for: GDM settings live in `/etc/gdm3/daemon.conf`; login events are in the journal rather than `/var/log/auth.log`; `ufw` is not installed by default (module 40 installs it); the browser package is `firefox-esr`; package sources may be in `/etc/apt/sources.list.d/debian.sources`. Things to watch on a Debian image: `sudo` may not be installed or the `(you)` account may not be in the `sudo` group; root often has a real password, which is only reported; and the lockout recipe used is the Ubuntu one.
 
-**Test status: read this first.** The scripts have had one real run: the CP19 Training Round 2 Mint 21 image, where `--apply` plus hand-answered forensics reached 92 of 100 unassisted and 100 of 100 after two fixes learned from that image's answer key, with no penalties (details in `coverage.md`). They have not been run on Ubuntu 22.04 or 24.04 images. Other checks:
+**Test status: read this first.** Real runs so far: the CP19 Training Round 2 Mint 21 and Debian 12 images, both scored 100 of 100 after script fixes learned from them (details in `coverage.md`), and later Mint and Debian practice and State-round images, whose fixes went into the scripts (history in `CHANGELOG.md`; no scores are recorded for them). No scored run on an Ubuntu 22.04 or 24.04 image is recorded. The FreeBSD scripts have not been scored on a real image. Other checks:
 
 - every script passes `bash -n`;
 - the text-editing helpers (PAM lines, `sshd_config`, `sysctl.conf`, `login.defs`) and the package-protection checks were tested on sample files;
-- every module's `--audit` mode was run on an Ubuntu 24.04 desktop inside an unprivileged sandbox (so without real root, and without being able to read `/etc/shadow`).
+- the FreeBSD parsers have offline tests in `freebsd/tests/`;
+- every Linux module's `--audit` mode was run on an Ubuntu 24.04 desktop inside an unprivileged sandbox (so without real root, and without being able to read `/etc/shadow`).
 
-`--apply` has been run once, on that Mint image. Run it on a snapshotted practice VM before trusting it on anything else.
+Run `--apply` on a snapshotted practice VM before trusting it on a new kind of image.
 
 ## Quick start: get the scripts into a VM
 
@@ -31,7 +32,7 @@ cd ~ && wget -qO cp-linux.tar.gz "https://YOUR-NEXTCLOUD/s/SHARE-TOKEN/download"
 If `wget` is missing, `curl -L URL -o cp-linux.tar.gz` does the same. To build the tarball for Nextcloud, run this in the scripts folder on any Linux machine or WSL:
 
 ```bash
-tar --exclude=config.conf --exclude='*.pdf' --exclude=.git --transform 's,^\./,cp-linux/,' -czf cp-linux.tar.gz .
+tar --exclude=config.conf --exclude=freebsd/config.conf --exclude='*.pdf' --exclude=__pycache__ --exclude=.git --transform 's,^\./,cp-linux/,' -czf cp-linux.tar.gz .
 ```
 
 Then, inside the VM:
@@ -39,12 +40,13 @@ Then, inside the VM:
 ```bash
 cp config.conf.example config.conf && nano config.conf     # fill in from the README on the desktop
 sudo ./run-all.sh --audit                                  # changes nothing; read the output
-sudo ./forensics-helpers.sh help                           # answer the forensics questions first
+sudo ./recon.sh                                            # optional: what did the image author change? (read-only)
+sudo ./forensics-helpers.sh help                           # answer the forensics questions first (forensics-answer.py suggests answers)
 nano config.conf                                           # set FORENSICS_DONE="yes", add DISABLE_SERVICES / REMOVE_PACKAGES
 sudo ./run-all.sh --apply                                  # type APPLY; keep a second terminal open with: sudo -i
 ```
 
-Two filled-in examples are in `configs/` (the CP19 Training Round 2 Mint 21 and Debian 12 images). For those images: `cp configs/debian12-cp19-tr2.conf config.conf`.
+Two filled-in examples are in `configs/` (the CP19 Training Round 2 Mint 21 and Debian 12 images). For those images: `cp configs/debian12-cp19-tr2.conf config.conf`. On FreeBSD use the same steps with the `freebsd/` scripts (see "FreeBSD").
 
 Before a real competition round, check the current CyberPatriot rules with your coach about which scripts and outside help a team may use. These were built for practice.
 
@@ -53,23 +55,29 @@ Before a real competition round, check the current CyberPatriot rules with your 
 | File | Purpose |
 |---|---|
 | `config.conf.example` | Template. Copy to `config.conf` and fill in from the round's README. |
-| `configs/` | Filled-in examples for two practice images (no passwords). |
-| `.claude/skills/cp-config/SKILL.md` | Instructions for an AI model to write `config.conf` from a pasted README. In Claude Code, open this folder and type `/cp-config`; with any other model, paste the file followed by the README. Check its output against the README before applying. |
-| `collect.sh` | Practice only: uploads the run log to a receiver on the host PC for debugging. Not needed normally. |
+| `configs/` | Filled-in examples for two practice images: `mint21-cp19-tr2.conf`, `debian12-cp19-tr2.conf` (no passwords). |
+| `docs/config-from-readme-linux.md` | Procedure for turning a README into `config.conf` (Linux and FreeBSD). A person can follow it; with an AI agent, give it this file, the example config, the README text and the audit output, and check what it returns against the README. |
+| `.claude/skills/cp-config/SKILL.md` | Pointer to the file above for Claude Code. Nothing else depends on it. |
 | `run-all.sh` | Menu, or `--audit` / `--apply` for all or selected modules. |
-| `10-users.sh` … `120-updates.sh` | One module per category. Each takes `--audit` (default) or `--apply`. |
-| `forensics-helpers.sh` | Read-only search and decode tools. Answers nothing. |
+| `10-users.sh` … `120-updates.sh` | One module per category. Each takes `--audit` (default) or `--apply`, and `--config FILE`. |
+| `recon.sh` | Read-only reconnaissance before hardening: what the image author changed (files, packages, listeners, cron, accounts), ending in a prioritised list. `--deep` also diffs conffiles against freshly downloaded `.deb`s. Log: `/root/cp-recon-<time>.txt`. |
+| `forensics-helpers.sh` | Read-only search and decode tools for forensics questions. Answers nothing. |
+| `forensics-answer.py` | Works out answers to the `Forensics Question*.txt` files from evidence on the machine and prints them; `--apply` writes an answer only when exactly one was found (backup in `/root/cp-state/forensics-backup`). Check each answer. Linux and FreeBSD. |
+| `collect.sh` | Practice only: uploads the run log to a receiver on the host PC for debugging (default URL is a practice-network address; pass your own). Not needed normally. |
 | `lib/common.sh` | Shared code: logging, backups, config, protection rules. |
+| `freebsd/` | The FreeBSD 14/15 version: modules `10-users.sh` … `120-updates.sh`, `run-all.sh`, `full-audit.sh`, `config.conf.example`, `lib/`, and offline `tests/`. See "FreeBSD". |
 | `catalog.md` | Every scored item and penalty from the answer keys. |
 | `coverage.md` | Per key: what is fixed automatically, reported, or manual. |
+| `CHANGELOG.md` | What changed and when, including what each practice round taught. |
+| `AGENTS.md` | Conventions for AI agents (and people) working on this repository. |
 
 ## Run order
 
 1. **Practice only:** take a VM snapshot.
 2. Read the README on the image's desktop. Read every Forensics Question. Change nothing yet.
-3. `cp config.conf.example config.conf` and fill it in (next section).
+3. `cp config.conf.example config.conf` and fill it in (next section; `docs/config-from-readme-linux.md` has the full procedure). Optional: `sudo ./recon.sh` first.
 4. `sudo ./run-all.sh --audit` — changes nothing. Read the output. `WOULD CHANGE` is what apply will do; `REPORT` needs a person.
-5. Answer the forensics questions (`sudo ./forensics-helpers.sh help`). Save each question file.
+5. Answer the forensics questions (`sudo ./forensics-helpers.sh help`; `sudo python3 -I ./forensics-answer.py` prints suggested answers and the evidence). Check each answer, save each question file.
 6. Set `FORENSICS_DONE="yes"` in `config.conf`. Add anything the audit suggested to `DISABLE_SERVICES` / `REMOVE_PACKAGES`.
 7. Open a second terminal, run `sudo -i`, and leave it open.
 8. `sudo ./run-all.sh --apply` (type `APPLY`). Or go one module at a time — `sudo ./run-all.sh --apply 10` — and check the scoring report after each. This is the better way in practice, because it shows which module earned or lost points.
@@ -77,7 +85,9 @@ Before a real competition round, check the current CyberPatriot rules with your 
 10. Work through the `REPORT` lines: `grep REPORT /root/cp-log-*.txt`. Then do the "always by hand" list below.
 11. `sudo ./run-all.sh --audit` again. It should show no `WOULD CHANGE` except things you declined.
 
-Logs go to `/root/cp-log-<timestamp>.txt`. Backups of every edited file go to `/root/cp-backup/<timestamp>/` with the original path underneath, so `/etc/pam.d/common-auth` is restored with `cp -a /root/cp-backup/<timestamp>/etc/pam.d/common-auth /etc/pam.d/`.
+Logs go to `/root/cp-log-<timestamp>.txt`. Backups of every edited file go to `/root/cp-backup/<timestamp>/` with the original path underneath, so `/etc/pam.d/common-auth` is restored with `cp -a /root/cp-backup/<timestamp>/etc/pam.d/common-auth /etc/pam.d/`. `run-all.sh` uses one timestamp for all modules of a run. Files the scripts keep for you (generated passwords, forensics answer backups) go under `/root/cp-state/`.
+
+Environment variables: `CP_ASSUME_YES=1` answers yes to the per-item questions for an unattended run (it never answers `APPLY` or the "type YES" prompts); `CP_CONFIG=/path/config.conf` (or `--config FILE` on a module) selects another config; `CP_STATE_DIR` moves the log, backup and state folders away from `/root` (for testing the scripts themselves).
 
 ## Filling in config.conf from a README
 
@@ -96,6 +106,17 @@ Logs go to `/root/cp-log-<timestamp>.txt`. Backups of every edited file go to `/
 | "must change password at next login" | `FORCE_PW_CHANGE=(edarby)` | |
 | A service the README does not need (after reading the audit) | `DISABLE_SERVICES=(nginx)` | Otherwise apply asks about each one. |
 | Software the README does not allow (after reading the audit) | `REMOVE_PACKAGES=(aisleriot)` | Otherwise apply asks about each one. |
+| Hacking-tool archive or similar the audit reports (not a package) | `REMOVE_FILES=(/usr/games/pyrdp-master.zip)` | Absolute paths. Deleted after `FORENSICS_DONE="yes"`. |
+| Business media directories the README says to keep | `MEDIA_KEEP_PATHS=(/srv /var/www …)` | Media there is reported, never deleted. |
+| A port the README needs that no required service explains | `UFW_ALLOW=("8080/tcp")` | Ports of required services are opened automatically. |
+| "This machine routes traffic" | `ALLOW_IP_FORWARD="yes"` | Otherwise `"no"`. |
+| FTP users log in only as anonymous | `FTP_MODE="anonymous-only"`, `FTP_ROOT`, `FTP_ANON_ROOT` | Only used when `vsftpd` is in `REQUIRED_SERVICES`. |
+| LAN machines relay mail through Postfix | `POSTFIX_MYNETWORKS="… 10.0.0.0/24"` | Replaces an open `mynetworks`. |
+| Users who log in with SSH keys | `SSH_KEYS_KEEP=(user …)` | Other users' `authorized_keys` are moved aside (`SSH_KEYS_FIX`). |
+| README states a password rule | `PASS_MINLEN`, `PASS_MAX_DAYS`, `PASS_MIN_DAYS`, `PASS_REMEMBER`, `PASS_CLASSES`, `ENABLE_LOCKOUT` | Defaults `12`, `90`, `2`, `5`, `"yes"`, `"ask"` satisfy every key read so far. |
+| Everything is answered | `FORENSICS_DONE="yes"` | Until then apply deletes no users, media, packages or files and kills no listeners. |
+
+The remaining keys in `config.conf.example` are on/off switches, all `"yes"` by default (`SYSCTL_EXTRA`, `SYSCTL_PER_INTERFACE`, `SUDOERS_FIX`, `SUID_FIX`, `PERSIST_FIX`, `PERSIST_UNIT_FIX`, `CRED_FILES_FIX`, `PII_FILES_FIX`, `SHADOW_COPY_FIX`, `WEB_BACKUP_FIX`, `SYSTEM_SHELL_FIX`, `PWQUALITY_INSTALL`, `UFW_PRUNE`, `FIREFOX_POLICY`, `NGINX_HARDEN`, `APACHE_HARDEN`, `SCREEN_LOCK_FIX`, `SSH_KEYS_FIX`, `DM_HARDEN`, `CHROMIUM_PROFILE_HARDEN`, `CHROMIUM_CLOSE`, `PURGE_GAMES_SECTION`). Each has a comment in the file saying what it does. Set one to `"no"` only when the README forbids that change; the module then reports instead of changing. `ADMIN_ONLY_GROUPS` (default `adm lpadmin`) lists groups only administrators may be in.
 
 The scripts refuse to add, remove or change any user when both user lists are empty, when your own account is not in `AUTHORIZED_ADMINS`, or when the config would delete as many accounts as it keeps.
 
@@ -105,18 +126,18 @@ The scripts refuse to add, remove or change any user when both user lists are em
 
 | Module | Changes in `--apply` | Reports only |
 |---|---|---|
-| `10-users.sh` | Creates requested groups and users, adds users to groups `[key]`. Deletes unauthorized accounts with UID ≥ 1000 `[key]`. Offers to delete system-UID accounts that have a password `[key]`. Removes non-admins from `sudo`, adds authorized admins `[key]`. | UID 0 accounts, duplicate IDs, odd shells, privileged groups, sudoers rules (`NOPASSWD` etc.). |
-| `20-passwords-pam.sh` | `pam_faillock` lockout via `pam-auth-update`, after you type `YES` `[key]`. Removes `nullok` `[key]`. `minlen` and `remember` `[key]`. `PASS_MAX_DAYS`/`PASS_MIN_DAYS` in `login.defs` `[key]`. Sets `SET_PASSWORDS`. Locks root if its password is blank `[key]`. `chage -M 90` per user `[key]`. | Empty passwords, root with a usable password, passwords equal to the user name or a few common words. |
+| `10-users.sh` | Creates requested groups and users, adds users to groups `[key]`. Deletes unauthorized accounts with UID ≥ 1000 `[key]`. Offers to delete system-UID accounts that have a password `[key]`. Removes non-admins from `sudo`, adds authorized admins `[key]`. Removes NOPASSWD and `!authenticate` from sudoers rules (`SUDOERS_FIX`); deletes unlisted UID 0 accounts; gives system accounts with a login shell `nologin` (`SYSTEM_SHELL_FIX`); removes non-admins from `ADMIN_ONLY_GROUPS`. | UID 0 accounts, duplicate IDs, odd shells, privileged groups, other sudoers rules. |
+| `20-passwords-pam.sh` | `pam_faillock` lockout via `pam-auth-update`, after you type `YES` `[key]`. Removes `nullok` `[key]`. `minlen` and `remember` `[key]`. `PASS_MAX_DAYS`/`PASS_MIN_DAYS` in `login.defs` `[key]`. Sets `SET_PASSWORDS`. Locks root if its password is blank `[key]`. `chage -M 90` per user `[key]`. Installs `libpam-pwquality` when missing and sets `pwquality.conf` (`PWQUALITY_INSTALL`, `PASS_CLASSES`). | Empty passwords, root with a usable password, passwords equal to the user name or a few common words. |
 | `30-ssh.sh` | `PermitRootLogin no` `[key]`, `PermitEmptyPasswords no` `[std]`. Validated with `sshd -t` before the file is replaced; sshd is reloaded, never stopped. | Other settings in effect, `Match` blocks. |
-| `40-firewall.sh` | Allows ports for required services, then `ufw enable` `[key]`. Default incoming policy to deny `[std]`. | The rule list. |
+| `40-firewall.sh` | Allows ports for required services, then `ufw enable` `[key]`. Default incoming policy to deny `[std]`. Deletes `ufw` allow rules for ports nothing needs (`UFW_PRUNE`). | The rule list. |
 | `50-services.sh` | Starts and enables required services. Installs `INSTALL_PACKAGES` `[key]`. Disables services in `DISABLE_SERVICES`; asks about other known network services `[key]`. | Everything listening on the network. |
 | `60-software.sh` | Purges packages in `REMOVE_PACKAGES`; asks about known hacking tools, games, file sharing and insecure remote-access packages `[key]`. Simulates each purge first and refuses if a required package would go too. Never runs `apt autoremove`. | What `autoremove` would take, snaps, files no package owns in `/usr/games` and `/usr/local`, archives and installers. |
-| `70-media.sh` | Deletes audio/video under `/home`, one directory at a time, after you say yes `[key]`. | Media outside `/home` or under `MEDIA_KEEP_PATHS`, images, media content hiding under another extension, odd hidden files in home directories. |
-| `80-permissions.sh` | `/etc/shadow` to 640 `[key]`; `passwd`, `group`, `gshadow`, `sudoers` to Ubuntu defaults `[std]`; removes world-write from files under `/etc`, `/usr`, `/boot`. | World-writable files elsewhere, SUID/SGID outside the usual set, ownerless files. |
+| `70-media.sh` | Deletes audio/video under `/home`, one directory at a time, after you say yes `[key]`. Deletes password-list text files and personal-data CSVs in home directories, and database dumps and backup archives under web roots (`CRED_FILES_FIX`, `PII_FILES_FIX`, `WEB_BACKUP_FIX`; copies kept in the backup folder). | Media outside `/home` or under `MEDIA_KEEP_PATHS`, images, media content hiding under another extension, odd hidden files in home directories. |
+| `80-permissions.sh` | `/etc/shadow` to 640 `[key]`; `passwd`, `group`, `gshadow`, `sudoers` to Ubuntu defaults `[std]`; removes world-write from files under `/etc`, `/usr`, `/boot`. Removes SUID/SGID from shells, tools that should never have it and files no package owns (`SUID_FIX`); deletes world-readable copies of the shadow file (`SHADOW_COPY_FIX`). | World-writable files elsewhere, SUID/SGID outside the usual set, ownerless files. |
 | `90-sysctl.sh` | SYN cookies on, IP forwarding off, ASLR on `[key]`. Redirect, source-route and reverse-path settings `[std]` (turn off with `SYSCTL_EXTRA="no"`). | Conflicting values in `/etc/ufw/sysctl.conf`. |
-| `100-persistence.sh` | Removes cron lines that start a netcat listener `[key]`; offers to kill the netcat process `[key]`. | Listening interpreters and shells with who launches them, all user crontabs, suspicious cron lines, systemd units no package owns, `rc.local`, autostart entries, shell start-up files, `ld.so.preload`, `authorized_keys`, executables in temp directories. |
-| `110-apps-desktop.sh` | Switches off the LightDM guest session `[std]`. | GDM/LightDM auto-login, Firefox policy files, settings for vsftpd, Apache, nginx, Samba, MySQL, PHP, PostgreSQL. No key scored any of this. |
-| `120-updates.sh` | `APT::Periodic` daily check and unattended upgrades `[std]`. After you say yes, `apt-get full-upgrade` keeping existing config files `[key]`. On Mint, tries `mintupdate-automation upgrade enable` (untested). | Missing security/updates sources, third-party sources, snap updates, reboot needed. |
+| `100-persistence.sh` | Removes cron lines that start a netcat listener `[key]`; offers to kill the netcat process `[key]`. Also removes planted persistence: listener lines in `rc.local` and shell start-up files, sudo/su aliases and PATH hijacks, `ld.so.preload` and `pam_exec` entries from no package, a Firefox `policies.json` from no package (`PERSIST_FIX`); stops and deletes listener units no package installed (`PERSIST_UNIT_FIX`); removes the script, process and cron lines of a backdoor after a yes; moves aside `authorized_keys` of users not in `SSH_KEYS_KEEP` (`SSH_KEYS_FIX`). | Listening interpreters and shells with who launches them, all user crontabs, suspicious cron lines, systemd units no package owns, `rc.local`, autostart entries, shell start-up files, `ld.so.preload`, `authorized_keys`, executables in temp directories. |
+| `110-apps-desktop.sh` | Switches off the LightDM guest session `[std]`. Also: GDM/LightDM hardening (`DM_HARDEN`), Apache leaks, nginx `server_tokens`/`autoindex`, an open Postfix `mynetworks`, the Firefox system policy, screen lock, Chromium-family profiles, and the vsftpd anonymous-only setup. Service changes are tested and rolled back if the service stops answering. | GDM/LightDM auto-login, other settings for vsftpd, Apache, nginx, Samba, MySQL, PHP, PostgreSQL. Only the Apache, Postfix and vsftpd items above were scored on a practice image; no key scored the rest. |
+| `120-updates.sh` | `APT::Periodic` daily check and unattended upgrades `[std]`. After you say yes, `apt-get full-upgrade` keeping existing config files `[key]`. On Mint, tries `mintupdate-automation upgrade enable` (untested). Removes `trusted=yes` apt sources that are not an official mirror (`PERSIST_FIX`). | Missing security/updates sources, third-party sources, snap updates, reboot needed. |
 
 ### Safety rules built in
 
@@ -158,3 +179,29 @@ The scripts refuse to add, remove or change any user when both user lists are em
 | Broken apt sources | Installs and upgrades fail. | Reported; repair by hand, then rerun module 120. |
 | `sysctl` extras | `ufw` applies its own `/etc/ufw/sysctl.conf` when it starts. | Conflicts are reported. |
 | Media deletion | Not backed up (a copy would still be a prohibited file). | Each directory is listed and confirmed; path, size and hash go in the log. |
+
+## FreeBSD
+
+`freebsd/` holds the same workflow for FreeBSD 14 / 15 images. It shares `lib/common.sh` (logging, `fix`, `confirm`, the forensics gate, protected names) and replaces what differs on FreeBSD. It has not been scored on a real image yet.
+
+| Path | Purpose |
+|---|---|
+| `freebsd/config.conf.example` | Template. Copy to `freebsd/config.conf` (ignored by git). Every module has its own on/off switches, all `"yes"` by default; the key names and defaults are in the file. `PASS_MIN_DAYS`, `PASS_REMEMBER` and `ENABLE_LOCKOUT` do nothing on FreeBSD. |
+| `freebsd/run-all.sh` | Menu, or `--audit` / `--apply [NN …]`, same as the Linux runner. |
+| `freebsd/10-users.sh` … `120-updates.sh` | `10` users, hidden and UID 0 accounts, `wheel`, `doas.conf` and sudoers; `20` `login.conf`, `pam_passwdqc`, `nullok`, expiry, weak passwords (generated ones are saved in `/root/cp-state/generated-passwords.txt`); `30` sshd; `40` pf (or ipfw, or leave alone: `FIREWALL`); `50` rc.d services, `sendmail`, `inetd`, `syslogd`; `60` pkg removals and the games category; `70` media; `80` permissions, SUID/SGID and `chflags`; `90` sysctl, `loader.conf`, `rc.conf`; `100` cron, `rc.d`, `rc.local`, shell rc files, listeners, kernel modules; `110` LightDM, browsers, Apache/nginx/PHP/vsftpd/Samba/MySQL; `120` periodic, `freebsd-update`, `pkg upgrade` (slow; last). |
+| `freebsd/full-audit.sh` | Read-only, 10-20 minute audit of the whole image with a prioritised findings list (P1 likely scored or dangerous, P2 probably, P3 look at it). `--no-net` skips the `pkg audit -F` and `freebsd-update IDS` fetches. Report: `/root/cp-full-audit-<time>.txt`. |
+| `freebsd/lib/` | `common.sh`, and `audit.sh`, `pam.sh`, `pf.sh`, `persist.sh`, `updates.sh` (parsers and editors used by the modules). |
+| `freebsd/tests/` | Offline tests (below). |
+
+Run it:
+
+```sh
+cp freebsd/config.conf.example freebsd/config.conf && vi freebsd/config.conf
+sudo ./freebsd/full-audit.sh                  # read-only; read the P1 and P2 findings first
+sudo ./freebsd/run-all.sh --audit
+sudo ./freebsd/run-all.sh --apply 10          # one module at a time; type APPLY; keep a second root shell open
+```
+
+The run order, the forensics gate, `CP_ASSUME_YES`, log and backup folders, and the "by hand" list above apply unchanged. The FreeBSD scripts refuse to run on another OS unless `CP_ALLOW_NON_FREEBSD=1` (used by the tests).
+
+Tests, run from the repository root on any machine with bash (they use sample files only, no FreeBSD tools): `bash freebsd/tests/test-lib.sh`, `test-modules-a.sh`, `test-persist.sh`, `test-updates.sh`, `test-audit.sh`, and `python3 -I freebsd/tests/test-forensics.py` (needs a Unix `grp` / `pwd`, so not Windows).

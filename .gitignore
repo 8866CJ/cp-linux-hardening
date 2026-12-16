@@ -5,3 +5,16 @@
 *.tar.gz
 /freebsd/config.conf
 __pycache__/
+*.pyc
+rounds/
+results.ndjson
+coach-keys/
+*.log
+# secrets, answers and per-image files: never commit
+/freebsd/config.conf
+/windows/cp-config.psd1
+/windows/configs/bf-*
+lab/rounds/
+practice-vms.json
+pve.json
+.tokenwise/

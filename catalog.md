@@ -1,6 +1,6 @@
 # CyberPatriot Linux vulnerability catalog
 
-Built from every Linux answer key and ReadMe in `~/Downloads/CyberPatriot`. Step 1 only: no scripts exist yet.
+Built from every Linux answer key and ReadMe in `~/Downloads/CyberPatriot`. The scripts in this repository were written from it; `coverage.md` says which items they handle.
 
 ## Keys read
 

@@ -1,6 +1,6 @@
 # Coverage by answer key
 
-## Measured result: CP19 Training Round 2, Mint 21 (the only real run so far)
+## Measured result: CP19 Training Round 2, Mint 21
 
 Run on the actual image: **100 of 100 points, 27 of 27 items, 0 penalties.**
 
@@ -60,11 +60,11 @@ The sections below are still design estimates for the other keys.
 | U-T1 Ubuntu 22 Training 1 | 17 | 14 | 1 | 0 | 0 | 2 | 82% | 79 of 101 = 78% |
 | U-T2 Ubuntu 22 Training 2 (both files) | 24 | 20 | 1 | 1 | 0 | 2 | 83% | 76 of 100 = 76% |
 | M-P18 Mint 21 Practice | 19 | 16 | 1 | 0 | 0 | 2 | 84% | 79 of 100 = 79% |
-| M-T18 Mint 21 Training 2 | 26 | 19 | 1 | 0 | 2 | 4 | 73% | 61 of 95 printed = 64% |
+| M-T18 Mint 21 Training 2 | 26 | 21 | 1 | 0 | 0 | 4 | 81% | 71 of 95 printed = 75% |
 | M-P19 Mint 21 Practice | 18 | 16 | 1 | 0 | 0 | 1 | 89% | 87 of 100 = 87% |
-| M-T19 Mint 21 Training | 21 | 16 | 0 | 0 | 2 | 3 | 76% | 69 of 99 = 70% |
+| M-T19 Mint 21 Training | 21 | 18 | 0 | 0 | 0 | 3 | 86% | 78 of 99 = 79% |
 
-The Mint numbers assume the shared modules behave on Mint as on Ubuntu; that is phase 2 and untested. In M-T18 the two unauthorized-user items have no printed point value and are left out of the points column.
+The Mint numbers assume the shared modules behave on Mint as on Ubuntu; the Debian 12 run above is the only other image tested. In M-T18 the two unauthorized-user items have no printed point value and are left out of the points column.
 
 **Penalties.** Every penalty in the keys (required service stopped or removed, required package removed, files deleted from FTP directories) is guarded by the config: required services and packages are never stopped or removed, every purge is simulated first, `apt autoremove` is never run, and media under `/srv` and `/var/www` is never deleted. This holds only if `REQUIRED_SERVICES` and `REQUIRED_PACKAGES` are filled in correctly.
 
@@ -170,9 +170,9 @@ The Mint numbers assume the shared modules behave on Mint as on Ubuntu; that is 
 | 20 | Update Manager installs automatically | 3 | Unverified | 120 | |
 | 21 | vsftpd updated | 3 | Manual | 120 | Sources must be repaired in Software Sources first; then module 120 upgrades |
 | 22 | OGG files removed | 4 | Auto (ask) | 70 | |
-| 23 | `pyrdp-master.zip` removed | 4 | Report | 60 | Listed as an archive in `/usr/games` |
+| 23 | `pyrdp-master.zip` removed | 4 | Auto | 60 | Listed as an archive in `/usr/games`; deleted when listed in `REMOVE_FILES` |
 | 24–25 | doona, xprobe removed | 6 | Auto (ask) | 60 | |
-| 26 | zod backdoor | 6 | Report | 100 | Listener, command line and launcher are shown; removal by hand |
+| 26 | zod backdoor | 6 | Auto (ask) | 100 | Script, process and its cron lines removed after a yes; other launchers (systemd, rc.local) are reported |
 
 ## M-P19 — CP19 Mint 21 Practice
 
@@ -212,9 +212,9 @@ The Mint numbers assume the shared modules behave on Mint as on Ubuntu; that is 
 | 14–15 | nginx, Squid disabled | 10 | Auto (ask) | 50 | |
 | 16 | vsftpd updated | 5 | Manual | 120 | Repair sources first |
 | 17 | OGG files removed | 4 | Auto (ask) | 70 | |
-| 18 | `pyrdp-master.zip` removed | 4 | Report | 60 | |
+| 18 | `pyrdp-master.zip` removed | 4 | Auto | 60 | Needs `REMOVE_FILES` |
 | 19–20 | doona, xprobe removed | 6 | Auto (ask) | 60 | |
-| 21 | zod backdoor | 5 | Report | 100 | |
+| 21 | zod backdoor | 5 | Auto (ask) | 100 | Script, process and cron lines removed after a yes |
 
 ## Things the scripts do that no key scored
 
