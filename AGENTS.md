@@ -45,7 +45,8 @@ There is nothing to build.
 
 ```powershell
 # Windows script test: run it in Windows PowerShell 5.1 (the scripts' target). Under PowerShell 7 it fails at the
-# RIPEMD-160 check, which PowerShell 7's Get-FileHash lacks. Creates and removes C:\cp-preview-test; needs no admin.
+# RIPEMD-160 check, which PowerShell 7's Get-FileHash lacks. On Linux under `pwsh` it stalls.
+# Run it in Windows PowerShell 5.1 on Windows. Creates and removes C:\cp-preview-test; needs no admin.
 powershell -NoProfile -ExecutionPolicy Bypass -File windows/tests/Test-AuditPreview.ps1     # expect: ALL CHECKS PASSED
 # Every script must parse (prints nothing when clean)
 Get-ChildItem windows -Filter *.ps1 -Recurse | ForEach-Object { $e = $null; [void][System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$null, [ref]$e); if ($e) { "$($_.Name): $($e[0].Message)" } }
