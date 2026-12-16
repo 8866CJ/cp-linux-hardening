@@ -36,3 +36,23 @@ A test that fails because the code is wrong is skipped with `KNOWN F-...` and a 
 `.github/workflows/tests.yml`: static checks (`bash -n`, ShellCheck errors, no CRLF), the suite in `debian:12` and `ubuntu:22.04`
 containers, the FreeBSD part in a FreeBSD 14 VM (`vmactions/freebsd-vm`), and on demand the mutation measurement
 (Actions > tests > Run workflow > mutation).
+
+## Rerun the mutation measurement, step by step
+
+The tester changes scripts and runs tests that create users, so run it only in a container or on CI.
+1. On CI: GitHub > Actions > `tests` > Run workflow > tick `mutation`. Artifacts `mutation-old` and `mutation-new` hold `mut-freebsd-*.json` and `mut-linux-*.json`.
+2. By hand, in a Debian 12 container with bats installed (see above):
+   `python3 tests/mutation/mutate.py --files freebsd/lib/common.sh,freebsd/lib/pam.sh --tests new --bats tests/bats/editors.bats --sample 120 --seed 1 --workers 4`
+   For `lib/common.sh` and `10-users.sh` use `--workers 1 --bats "tests/bats/lib.bats tests/bats/users.bats tests/bats/config.bats"` (those tests add and delete real users, so mutants cannot run in parallel).
+   `--tests old` runs only the tests that existed before (`freebsd/tests/*`); `--list` only counts mutants.
+3. Before = `--tests old`, after = `--tests new`, same `--seed` and `--sample`. Linux scripts had no tests at all before, so their "before" is 0%.
+
+## How to read a mutation score
+
+A "mutant" is the code with one small deliberate defect (an `if` negated, `==` turned into `!=`, a removal call deleted, a pattern emptied).
+The tests are run against it. **Killed** = a test failed (good: the tests noticed). **Survived** = every test still passed, so the tests would not
+notice that bug. **Invalid/compile error** = the mutant did not build or parse; it is not counted.
+`score = killed / (killed + survived)`. A low score means the tests mostly check that code runs, not that it is right. Scores are comparable only
+with the same seed and sample size (the same mutants are drawn). The tester first runs a **control** (unmutated code must pass) and aborts if it
+does not, so a broken environment cannot pass for a good score. Survivors are listed in the JSON output (`result` = `survived`, with file, line and
+the change): each is either a missing test (add one, rerun with the same seed) or an equivalent change that cannot matter.
