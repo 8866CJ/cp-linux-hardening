@@ -80,6 +80,11 @@ done < <(find /home /root -xdev \( -path '*/.cache' -o -path '*/.mozilla' -o -pa
 (( ncred )) || ok "no plaintext password lists found in home directories"
 
 # ---------- images ----------
+web_vcs_remove() { # only ever a .git/.svn/.hg/.bzr folder under a web root
+  case $1 in /var/www/*/.git|/var/www/*/.svn|/var/www/*/.hg|/var/www/*/.bzr|/srv/*/.git|/srv/*/.svn|/srv/*/.hg|/srv/*/.bzr|/usr/share/nginx/html/*/.git|/usr/share/nginx/html/.git|/var/www/.git) ;;
+    *) echo "refusing to remove $1 (not a version-control folder under a web root)"; return 1 ;; esac
+  mkdir -p "$CP_BACKUP$(dirname "$1")" && cp -a "$1" "$CP_BACKUP$1" && rm -rf -- "$1"
+}
 section "Database dumps and backups in the web roots"
 # Anyone can download them through the web server (a planted site-backup.sql.bak was scored). WEB_BACKUP_FIX.
 nwb=0
@@ -93,7 +98,15 @@ done < <(find /var/www /srv/www /srv/http /usr/share/nginx/html -xdev -type f \(
           -o -iname '*.bak' -o -iname '*.old' -o -iname '*.orig' -o -iname '*.swp' -o -iname '*~' -o -iname '*.tar' -o -iname '*.tar.gz' \
           -o -iname '*.tgz' -o -iname '*.zip' -o -iname '*.7z' -o -iname '*.rar' -o -iname '*.db' -o -iname '*.sqlite*' -o -iname '.env' \
           -o -iname '*.kdbx' -o -iname '*.pem' -o -iname '*.key' \) -print0 2>/dev/null)
-(( nwb )) || ok "no backups or dumps in the web roots"
+# Version-control folders under a web root give away the site's source and history (.git/config, packed objects).
+while IFS= read -r -d '' d; do
+  is_protected_path "$d" && continue
+  nwb=$((nwb+1))
+  if [[ ${WEB_BACKUP_FIX,,} == no ]]; then report "version-control folder in a web root: $d"; continue; fi
+  if ! is_apply; then would "delete $d (version-control folder in a web root)"
+  elif forensics_gate "delete $d"; then fix "delete $d (version-control folder in a web root; copy in the backup folder)" web_vcs_remove "$d"; fi
+done < <(find /var/www /srv/www /srv/http /usr/share/nginx/html -xdev -type d \( -name .git -o -name .svn -o -name .hg -o -name .bzr \) -prune -print0 2>/dev/null)
+(( nwb )) || ok "no backups, dumps or version-control folders in the web roots"
 
 section "Files of personal information (names with card, SSN, phone or address columns)"
 # Spreadsheets/CSV exports of customers or staff in home directories, hidden folders included (one sat in

@@ -252,7 +252,12 @@ for f in /etc/sudoers /etc/sudoers.d/*; do
         elif [[ ${SUDOERS_FIX,,} != no ]]; then
           fix "$f: require a password again (remove NOPASSWD/!authenticate): $line" sudoers_strip "$f"
         else report "$f: no-password rule: $line"; fi ;;
-      *'!env_reset'*|*visiblepw*|*timestamp_timeout=-1*|*'!requiretty'*) report "$f: weakened default: $line" ;;
+      Defaults*env_keep*LD_*|Defaults*env_keep*PYTHONPATH*|Defaults*env_keep*PERL5LIB*|Defaults*'!env_reset'*|Defaults*setenv*)
+        # Loader/interpreter variables passed through to root (LD_PRELOAD = run any code as root). Scored on a
+        # practice image. Commented out (visudo-checked) with SUDOERS_FIX.
+        if [[ ${SUDOERS_FIX,,} != no ]]; then fix "$f: comment out the rule that passes environment variables to root: $line" sudoers_comment "$f" "$line"
+        else report "$f: passes environment variables to root: $line"; fi ;;
+      *visiblepw*|*timestamp_timeout=-1*|*'!requiretty'*) report "$f: weakened default: $line" ;;
       Defaults*|root*|%sudo*|%admin*|@include*|'#include'*) ;;
       *)
         # A rule for one user or a group other than sudo/admin. When the user lists are known, a rule for someone who

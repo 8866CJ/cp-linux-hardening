@@ -8,6 +8,27 @@ F=/etc/sysctl.conf
 [[ -f $F ]] || { is_apply && touch "$F"; }
 NEED_LOAD=0
 
+# Files that systemd-sysctl applies AFTER /etc/sysctl.conf (99-sysctl.conf): any *.conf in /etc, /run, /usr/lib,
+# /lib sysctl.d whose name sorts after it. One that sets a key to another value wins at every boot (practice images
+# planted zz-*.conf). Lines in such files from no package are commented out (backup first).
+late_files() { # key -> files (name sorts after 99-sysctl.conf) that set it
+  local k=$1 f
+  for f in /etc/sysctl.d/*.conf /run/sysctl.d/*.conf /usr/lib/sysctl.d/*.conf /lib/sysctl.d/*.conf; do
+    [[ -f $f && ! -L $f ]] || continue
+    [[ $(basename "$f") > 99-sysctl.conf ]] || continue
+    grep -Eq "^[[:space:]]*${k//./[./]}[[:space:]]*=" "$f" && echo "$f"
+  done | sort -u
+}
+late_fix() { # key value
+  local k=$1 v=$2 f t
+  while read -r f; do
+    [[ $(grep -E "^[[:space:]]*${k//./[./]}[[:space:]]*=" "$f" | tail -1 | cut -d= -f2 | tr -d '[:space:]') == "$v" ]] && continue
+    if is_pkg_file "$f"; then report "$f (package $(pkg_owner "$f")) sets $k after sysctl.conf - check it by hand"; continue; fi
+    backup_file "$f"; t=$(mktemp) || return 1
+    sed -E "s|^([[:space:]]*${k//./[./]}[[:space:]]*=.*)$|# disabled by cp scripts: \1|" "$f" >"$t" && cat "$t" >"$f"; rm -f "$t"
+    echo "commented out $k in $f (it was applied after sysctl.conf)"
+  done < <(late_files "$k")
+}
 want() { # key value source [explicit]
   # "explicit" (the three settings the keys scored) also writes the line when the running value is already
   # right but the file does not say so, because the scorer may read the file. Extras are left alone in that case.
@@ -15,6 +36,12 @@ want() { # key value source [explicit]
   cur=$(sysctl -n "$k" 2>/dev/null)
   if [[ -z $cur ]]; then info "$k does not exist on this kernel (e.g. IPv6 disabled) - skipped"; return; fi
   fv=$(kv_eq_get "$F" "$k")
+  local late lf lv; late=""
+  while read -r lf; do
+    lv=$(grep -E "^[[:space:]]*${k//./[./]}[[:space:]]*=" "$lf" | tail -1 | cut -d= -f2 | tr -d '[:space:]')
+    [[ -n $lf && $lv != "$v" ]] && late+="$lf=$lv "
+  done < <(late_files "$k")
+  [[ -n $late ]] && { fix "$k: comment out the later file(s) that override sysctl.conf at boot: $late" late_fix "$k" "$v" && is_apply && NEED_LOAD=1; }
   if [[ $cur == "$v" && ( $fv == "$v" || ( -z $fv && -z $explicit ) ) ]]; then ok "$k = $v"; return; fi
   fix "$k = $v in $F (file: ${fv:-not set}, running: $cur) [$src]" kv_eq_set "$F" "$k" "$v" && is_apply && NEED_LOAD=1
   local other
@@ -58,6 +85,13 @@ if [[ ${SYSCTL_EXTRA,,} == yes ]]; then
   want kernel.dmesg_restrict 1 "$K"
   want fs.protected_hardlinks 1 "$K"
   want fs.protected_symlinks 1 "$K"
+  want fs.protected_regular 2 "$K" explicit
+  # perf_event_paranoid: at least 2 (Debian ships 3, Ubuntu 4 - never lowered).
+  pe=$(sysctl -n kernel.perf_event_paranoid 2>/dev/null)
+  if [[ $pe =~ ^-?[0-9]+$ ]] && (( pe >= 2 )) && [[ -z $(late_files kernel.perf_event_paranoid | xargs -r grep -hE '^[[:space:]]*kernel[./]perf_event_paranoid[[:space:]]*=[[:space:]]*(-1|0|1)[[:space:]]*$') ]] &&
+     ! grep -Eq '^[[:space:]]*kernel[./]perf_event_paranoid[[:space:]]*=[[:space:]]*(-1|0|1)[[:space:]]*$' "$F" 2>/dev/null; then
+    ok "kernel.perf_event_paranoid = $pe"
+  else want kernel.perf_event_paranoid "$( [[ $pe =~ ^[0-9]+$ ]] && (( pe > 3 )) && echo "$pe" || echo 3)" "$K" explicit; fi
 else
   skip "extras not applied (SYSCTL_EXTRA is not yes)"
 fi

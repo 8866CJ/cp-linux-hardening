@@ -145,6 +145,28 @@ else
 fi
 
 CP_CAT="BROWSER"
+section "Firefox / Thunderbird autoconfig prefs that turn security off"
+# mozilla.cfg (autoconfig) and defaults/pref/*.js are read by every profile; lockPref there cannot be changed in the
+# browser. Practice images locked TLS 1.0 and Safe Browsing off this way. Option MOZ_CFG_FIX: the line is commented
+# out with // (line 1 of a .cfg must stay a comment and is never touched). Backups first.
+MOZ_WEAK='(lockPref|defaultPref|pref|user_pref)\([[:space:]]*"(security\.tls\.version\.min"[[:space:]]*,[[:space:]]*[0-2][[:space:]]*\)|browser\.safebrowsing\.[a-z.]*enabled"[[:space:]]*,[[:space:]]*false|dom\.disable_open_during_load"[[:space:]]*,[[:space:]]*false|xpinstall\.signatures\.required"[[:space:]]*,[[:space:]]*false|security\.ssl\.require_safe_negotiation"[[:space:]]*,[[:space:]]*false|security\.OCSP\.enabled"[[:space:]]*,[[:space:]]*0|security\.mixed_content\.block_active_content"[[:space:]]*,[[:space:]]*false|privacy\.trackingprotection\.enabled"[[:space:]]*,[[:space:]]*false|network\.cookie\.cookieBehavior"[[:space:]]*,[[:space:]]*0)'
+moz_fix() { # file
+  local f=$1 t; t=$(mktemp) || return 1; backup_file "$f"
+  CP_RE=$MOZ_WEAK awk 'NR>1 && $0 !~ /^[[:space:]]*\/\// && $0 ~ ENVIRON["CP_RE"] { print "// disabled by cp scripts: " $0; next } { print }' "$f" >"$t" && cat "$t" >"$f"; rm -f "$t"
+}
+nmw=0
+for f in /usr/lib/firefox*/mozilla.cfg /usr/lib/firefox*/*.cfg /usr/lib/firefox*/defaults/pref/*.js /usr/lib/firefox*/browser/defaults/preferences/*.js \
+         /etc/firefox*/*.js /etc/firefox*/pref/*.js /usr/lib/thunderbird/*.cfg /usr/lib/thunderbird/defaults/pref/*.js /etc/thunderbird/pref/*.js; do
+  [[ -f $f ]] || continue
+  hits=$(tail -n +2 "$f" | grep -Ev '^[[:space:]]*//' | grep -cE "$MOZ_WEAK")
+  (( hits )) || continue
+  nmw=$((nmw+1))
+  tail -n +2 "$f" | grep -Ev '^[[:space:]]*//' | grep -E "$MOZ_WEAK" | sed "s|^|      $f: |" | tee -a "$CP_LOG"
+  if [[ ${MOZ_CFG_FIX,,} == no ]]; then report "$f turns security prefs off ($hits line(s))"
+  else fix "$f: comment out $hits pref line(s) that turn security off" moz_fix "$f"; fi
+done
+(( nmw )) || ok "no autoconfig/default pref file turns a security pref off"
+
 section "Firefox"
 for f in /etc/firefox/policies/policies.json /usr/lib/firefox/distribution/policies.json; do
   [[ -f $f ]] && { report "Firefox policy file exists: $f - read it for odd settings (proxies, disabled updates, homepages)"; sed 's/^/      /' "$f" | head -40 | tee -a "$CP_LOG"; }

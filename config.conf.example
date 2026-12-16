@@ -104,6 +104,22 @@ WEB_BACKUP_FIX="yes"
 SSH_KEYS_FIX="yes"
 # Delete CSV/TSV files in home directories whose header names 2+ personal columns (SSN, card, phone, address ...).
 PII_FILES_FIX="yes"
+# sshd: PermitUserEnvironment no, MaxAuthTries 4, HostbasedAuthentication no, IgnoreRhosts yes, and an
+# AuthorizedKeysFile with an extra (hidden) location reset - in sshd_config and the sshd_config.d drop-ins.
+SSH_EXTRA="yes"
+# PermitRootLogin value: "no", or "prohibit-password" when the README says something signs in as root with a key.
+SSH_ROOT_LOGIN="no"
+# Comment out "auth sufficient pam_permit.so" (authentication without a password) in /etc/pam.d.
+PAM_PERMIT_FIX="yes"
+# Programs from no package run by systemd generators, udev rules, APT hooks, unit drop-ins, anacron; library
+# search paths in data/temp directories (ld.so.conf.d): disabled.
+HOOK_FIX="yes"
+# login.defs UMASK (and the default umask) back to 027 when it lets others write (e.g. a planted 000).
+UMASK_FIX="yes"
+# Firefox/Thunderbird autoconfig (mozilla.cfg, defaults/pref/*.js): comment out prefs that turn security off.
+MOZ_CFG_FIX="yes"
+# System programs that differ from their package (a trojaned ss, last, ps ...): reinstalled from the package.
+TROJAN_FIX="yes"
 SSH_KEYS_KEEP=()                 # users whose authorized_keys the README says to keep
 
 # ---- Display manager ----

@@ -189,6 +189,91 @@ while read -r line; do
 done < <(ss -H -tulnp 2>/dev/null)
 (( left )) || ok "no netcat listener is running"
 
+section "Programs run from system hooks"
+# Practice images hid persistence where the cron/unit checks above do not look: a systemd generator, a udev RUN rule,
+# an APT Post-Invoke hook, a drop-in adding ExecStartPre to a stock unit, an anacron job, and an ld.so.conf.d entry
+# pointing at a data directory. Each runs a program no package installed. Option HOOK_FIX: lines are commented out
+# (or the file removed when it is from no package and holds nothing else); backups first; waits for FORENSICS_DONE.
+progs_in() { grep -oE '(^|[[:space:]"=+(;-])/[A-Za-z0-9._/-]+' <<<"$1" | sed -E 's/^[[:space:]"=+(;-]//' | sort -u; }
+unowned_prog() { # line -> first absolute path in it that exists and is not from a package
+  local p; while read -r p; do [[ -n $p && -f $p ]] && ! owned "$p" && { echo "$p"; return 0; }; done < <(progs_in "$1"); return 1
+}
+hook_comment() { # file ERE-for-lines
+  local f=$1 re=$2 t; t=$(mktemp) || return 1; backup_file "$f"
+  while IFS= read -r l; do
+    if [[ $l =~ $re ]] && [[ ! $l =~ ^[[:space:]]*# ]] && unowned_prog "$l" >/dev/null; then echo "# disabled by cp scripts: $l"; else echo "$l"; fi
+  done <"$f" >"$t" && cat "$t" >"$f"; rm -f "$t"
+}
+hook_remove() { backup_file "$1"; rm -f -- "$1"; }
+ld_remove() { backup_file "$1"; rm -f -- "$1"; ldconfig; }
+HOOKS_CHANGED=0
+hook_case() { # label file ERE
+  local label=$1 f=$2 re=$3 hits=() l p
+  while IFS= read -r l; do
+    [[ $l =~ ^[[:space:]]*# ]] && continue
+    p=$(unowned_prog "$l") && hits+=("$p")
+  done < <(grep -E "$re" "$f" 2>/dev/null)
+  (( ${#hits[@]} )) || return 0
+  report "$label $f runs a program from no package: ${hits[*]}"
+  [[ ${HOOK_FIX,,} == no ]] && return 0
+  if ! is_apply; then would "$label $f: disable it (runs ${hits[*]})"; return 0; fi
+  forensics_gate "disable $f" || return 0
+  local other; other=$(grep -Ev '^[[:space:]]*(#|$|\[)' "$f" | grep -Evc "$re")
+  if ! owned "$f" && (( other == 0 )); then fix "$label: remove $f (from no package; runs ${hits[*]}; copy in the backup folder)" hook_remove "$f"
+  else fix "$label: comment out the lines of $f that run ${hits[*]}" hook_comment "$f" "$re"; fi
+  HOOKS_CHANGED=1
+}
+for d in /etc/systemd/system-generators /etc/systemd/user-generators /usr/local/lib/systemd/system-generators /run/systemd/system-generators; do
+  for f in "$d"/*; do
+    [[ -f $f ]] || continue; owned "$f" && continue
+    report "systemd generator from no package (runs as root at every boot and daemon-reload): $f"
+    [[ ${HOOK_FIX,,} == no ]] && continue
+    if ! is_apply; then would "remove systemd generator $f"
+    elif forensics_gate "remove $f"; then fix "remove systemd generator $f (copy in the backup folder)" hook_remove "$f"; HOOKS_CHANGED=1; fi
+  done
+done
+for f in /etc/udev/rules.d/*.rules; do [[ -f $f ]] && hook_case "udev rule" "$f" '(RUN|PROGRAM|IMPORT\{program\})[[:space:]]*\+?='; done
+for f in /etc/apt/apt.conf.d/*; do [[ -f $f ]] && hook_case "APT hook" "$f" '(Pre|Post)-Invoke|Post-Invoke-Success|Pre-Install-Pkgs'; done
+for f in /etc/systemd/system/*.d/*.conf /etc/systemd/system/*.service /etc/systemd/system/*.timer; do
+  [[ -f $f ]] && [[ $f == */*.d/* ]] && hook_case "systemd drop-in" "$f" '^[[:space:]]*Exec[A-Za-z]*[[:space:]]*='
+done
+[[ -f /etc/anacrontab ]] && hook_case "anacron job" /etc/anacrontab '^[[:space:]]*[0-9@]'
+for f in /etc/ld.so.conf.d/*.conf; do
+  [[ -f $f ]] || continue; owned "$f" && continue
+  bad=$(grep -Ev '^[[:space:]]*(#|$|include)' "$f" | grep -E '^[[:space:]]*/(var|tmp|home|srv|opt|dev/shm|run|root|mnt|media)(/|$)' | tr '\n' ' ')
+  [[ -n $bad ]] || continue
+  report "$f (from no package) adds a library search path in a data/temp directory: $bad"
+  [[ ${HOOK_FIX,,} == no ]] && continue
+  if ! is_apply; then would "remove $f and run ldconfig"
+  elif forensics_gate "remove $f"; then fix "remove $f (library path $bad; copy in the backup folder) and run ldconfig" ld_remove "$f"; fi
+done
+if (( HOOKS_CHANGED )) && is_apply; then systemctl daemon-reload 2>/dev/null; udevadm control --reload-rules 2>/dev/null; fi
+
+section "System programs that differ from their package (trojans)"
+# A replaced ss/last/ps/netstat hides the attacker's port or login. dpkg's md5sums are checked for every packaged file
+# in /usr/bin /usr/sbin /bin /sbin; a mismatch is fixed by reinstalling the package (apt-get install --reinstall).
+# Option TROJAN_FIX. Needs working package sources.
+declare -A TROJ=()
+while IFS= read -r ms; do
+  pkg=$(basename "$ms" .md5sums); pkg=${pkg%%:*}
+  while IFS= read -r bad; do
+    [[ -n $bad ]] && TROJ["/$bad"]=$pkg
+  done < <(grep -E '  (usr/)?s?bin/' "$ms" | (cd / && md5sum -c --quiet 2>/dev/null) | sed -nE 's/^(.*): FAILED$/\1/p')
+done < <(ls /var/lib/dpkg/info/*.md5sums 2>/dev/null)
+if (( ${#TROJ[@]} == 0 )); then ok "every packaged program in /usr/bin /usr/sbin /bin /sbin matches its package"
+else
+  for b in "${!TROJ[@]}"; do report "$b differs from its package ${TROJ[$b]} (replaced program?)"; done
+  if [[ ${TROJAN_FIX,,} == no ]]; then :
+  elif ! is_apply; then would "reinstall $(printf '%s\n' "${TROJ[@]}" | sort -u | tr '\n' ' ')to restore the real programs"
+  else
+    for pk in $(printf '%s\n' "${TROJ[@]}" | sort -u); do
+      forensics_gate "reinstall $pk" || continue
+      for b in "${!TROJ[@]}"; do [[ ${TROJ[$b]} == "$pk" ]] && backup_file "$b"; done
+      fix "reinstall $pk (restores the real program; the replaced one is in the backup folder)" env DEBIAN_FRONTEND=noninteractive apt-get install --reinstall -y -o Dpkg::Options::=--force-confold "$pk"
+    done
+  fi
+fi
+
 section "Other persistence spots (report only)"
 if [[ -s /etc/ld.so.preload ]]; then
   report "/etc/ld.so.preload is not empty (libraries forced into every program): $(tr '\n' ' ' </etc/ld.so.preload)"

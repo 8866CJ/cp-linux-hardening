@@ -41,8 +41,36 @@ want() { # Key value source
 }
 
 section "Settings"
-want PermitRootLogin no "answer keys"
+# SSH_ROOT_LOGIN: "no" (default), or "prohibit-password" when the README says a device/service signs in as root with
+# a key (a blind practice image had a dome controller doing that; "no" would have locked it out).
+case ${SSH_ROOT_LOGIN:-no} in no|prohibit-password|without-password) ;; *) report "SSH_ROOT_LOGIN '${SSH_ROOT_LOGIN}' is not no/prohibit-password - using no"; SSH_ROOT_LOGIN=no ;; esac
+want PermitRootLogin "${SSH_ROOT_LOGIN:-no}" "answer keys"
 want PermitEmptyPasswords no "OpenSSH default; not in the keys, untested for score"
+if [[ ${SSH_EXTRA,,} != no ]]; then
+  # Drop-ins in sshd_config.d are read first and win; apply_setting edits them too. Scored on a practice image
+  # (PermitUserEnvironment yes and MaxAuthTries 64 planted in drop-ins).
+  want PermitUserEnvironment no "CIS; scored on a practice image"
+  want MaxAuthTries 4 "CIS (<= 6 scored on a practice image)"
+  want HostbasedAuthentication no "CIS"
+  want IgnoreRhosts yes "CIS"
+fi
+
+# AuthorizedKeysFile with an extra location (a hidden key store outside the users' .ssh) - back to the default.
+section "Authorized keys locations"
+akf_bad() { awk 'tolower($1)=="match"{exit} tolower($1)=="authorizedkeysfile"{for(i=2;i<=NF;i++) if ($i !~ /^(%h\/)?\.ssh\/authorized_keys2?$/ && $i != "none") {print; exit}}' "$1"; }
+akf_fix() {
+  local f t
+  for f in "$CFG" /etc/ssh/sshd_config.d/*.conf; do
+    [[ -f $f && -n $(akf_bad "$f") ]] || continue
+    backup_file "$f"; t=$(mktemp) || return 1
+    awk 'tolower($1)=="authorizedkeysfile" && !m {print "# disabled by cp scripts: " $0; next} tolower($1)=="match"{m=1} {print}' "$f" >"$t" && cat "$t" >"$f"; rm -f "$t"
+  done
+  if ! sshd -t; then echo "sshd -t failed after the AuthorizedKeysFile edit; restoring"; cp -a "$CP_BACKUP/etc/ssh/." /etc/ssh/; return 1; fi
+}
+bad=""; for f in "$CFG" /etc/ssh/sshd_config.d/*.conf; do [[ -f $f ]] && l=$(akf_bad "$f") && [[ -n $l ]] && bad+="$f: $l; "; done
+if [[ -z $bad ]]; then ok "AuthorizedKeysFile uses only the users' own .ssh/authorized_keys"
+elif [[ ${SSH_EXTRA,,} == no ]]; then report "AuthorizedKeysFile has an extra location: $bad"
+else fix "AuthorizedKeysFile back to the default (extra key location: $bad)" akf_fix && is_apply && RELOAD=1; fi
 
 if grep -Eiq '^[[:space:]]*Match[[:space:]]' "$CFG"; then
   report "$CFG has Match blocks - settings inside them can override the above for some users; read them:"

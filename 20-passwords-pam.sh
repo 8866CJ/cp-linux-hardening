@@ -52,6 +52,21 @@ fi
 
 # ---------- null passwords ----------
 CP_CAT="PAM"
+section "Authentication that lets anyone in (pam_permit)"
+# "auth sufficient pam_permit.so" ends the auth stack with success: su/sudo/login without a password. Stock stacks only
+# use pam_permit as "required" after pam_deny. Scored on practice images (su). Commented out, pam_sane-checked.
+npp=0
+for f in /etc/pam.d/*; do
+  [[ -f $f ]] || continue
+  while IFS= read -r l; do
+    npp=$((npp+1))
+    if [[ ${PAM_PERMIT_FIX,,} == no ]]; then report "$f lets authentication through without a password: $l"; continue; fi
+    fix "$f: comment out '$l' (authentication succeeds without a password)" safe_sed "$f" pam_sane \
+      's/^([[:space:]]*auth[[:space:]]+(sufficient|\[[^]]*success=(done|ok)[^]]*\])[[:space:]]+pam_permit\.so.*)$/# disabled by cp scripts: \1/'
+  done < <(grep -E '^[[:space:]]*auth[[:space:]]+(sufficient|\[[^]]*success=(done|ok)[^]]*\])[[:space:]]+pam_permit\.so' "$f")
+done
+(( npp )) || ok "no auth stack ends with pam_permit"
+
 section "Null passwords, minimum length, history"
 if grep -Eq '^[^#]*pam_unix\.so.*\bnullok' "$CA"; then
   fix "remove nullok from pam_unix.so in $CA" safe_sed "$CA" pam_sane '/^[^#]*pam_unix\.so/ s/[[:space:]]+nullok(_secure)?\b//g'
@@ -133,6 +148,15 @@ else fix "PASS_MIN_DAYS $PASS_MIN_DAYS (was ${cur:-unset})" kv_space_set $LD PAS
 cur=$(kv_space_get $LD PASS_WARN_AGE)
 if [[ $cur =~ ^[0-9]+$ ]] && (( cur >= 7 )); then ok "PASS_WARN_AGE $cur"
 else fix "PASS_WARN_AGE 7 (was ${cur:-unset})" kv_space_set $LD PASS_WARN_AGE 7; fi
+# UMASK: files new users create must not be writable by others (a planted 000 makes everything 666). Option UMASK_FIX.
+cur=$(kv_space_get $LD UMASK)
+if [[ $cur =~ ^0?0[2-7][2-7]$ ]]; then ok "UMASK $cur"
+elif [[ ${UMASK_FIX,,} == no ]]; then report "UMASK ${cur:-unset} in $LD lets group/others write new files (UMASK_FIX=no)"
+else fix "UMASK 027 in $LD (was ${cur:-unset}: new files writable by group/others)" kv_space_set $LD UMASK 027; fi
+for f in /etc/profile /etc/bash.bashrc /etc/profile.d/*.sh /etc/login.conf; do
+  [[ -f $f ]] || continue
+  grep -nE '^[[:space:]]*umask[[:space:]]+0*[0-1]?[0-1]$' "$f" | while IFS= read -r l; do report "$f sets a weak umask: $l"; done
+done
 cur=$(kv_space_get $LD ENCRYPT_METHOD)
 case ${cur^^} in SHA512|YESCRYPT) ok "ENCRYPT_METHOD $cur" ;;
   *) fix "ENCRYPT_METHOD SHA512 (was ${cur:-unset}; new passwords are hashed with it)" kv_space_set $LD ENCRYPT_METHOD SHA512 ;; esac
