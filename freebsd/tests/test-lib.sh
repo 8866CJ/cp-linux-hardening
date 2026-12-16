@@ -1,0 +1,140 @@
+#!/usr/bin/env bash
+# freebsd/tests/test-lib.sh - offline tests of the parsing helpers in freebsd/lib/common.sh. Runs on Linux too:
+# only awk/sed/bash are used, every input is a sample file. Usage: bash freebsd/tests/test-lib.sh
+set -u
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+CP_STATE_DIR=$(mktemp -d); export CP_STATE_DIR
+trap 'rm -rf "$CP_STATE_DIR"' EXIT
+. "$HERE/../lib/common.sh"
+T=$CP_STATE_DIR
+PASS=0; FAIL=0
+eq() { # name expected actual
+  if [[ $2 == "$3" ]]; then PASS=$((PASS+1)); else FAIL=$((FAIL+1)); printf 'FAIL %s\n  expected: %q\n  actual:   %q\n' "$1" "$2" "$3"; fi
+}
+
+# ---------- sh_get / layered_get / sh_set ----------
+cat >"$T/defaults" <<'EOF'
+sendmail_enable="NO"	# comment
+syslogd_flags="-s"
+clear_tmp_enable="NO"
+EOF
+cat >"$T/rc.conf" <<'EOF'
+hostname="bsd"
+# syslogd_flags="-ss"
+syslogd_flags='-s'
+sshd_enable=YES
+sendmail_enable="YES"
+EOF
+cat >"$T/rc.conf.local" <<'EOF'
+sendmail_enable="NONE"
+EOF
+eq "sh_get double-quoted" "YES" "$(sh_get "$T/rc.conf" sendmail_enable)"
+eq "sh_get single-quoted" "-s" "$(sh_get "$T/rc.conf" syslogd_flags)"
+eq "sh_get bare" "YES" "$(sh_get "$T/rc.conf" sshd_enable)"
+sh_get "$T/rc.conf" nothing_here >/dev/null; eq "sh_get missing exit" 1 $?
+eq "layered last wins" "NONE" "$(layered_get sendmail_enable "$T/defaults" "$T/rc.conf" "$T/rc.conf.local")"
+eq "layered from defaults" "NO" "$(layered_get clear_tmp_enable "$T/defaults" "$T/rc.conf" "$T/rc.conf.local")"
+out=$(sh_set_stream "$T/rc.conf" syslogd_flags "-ss")
+eq "sh_set replaces" 'syslogd_flags="-ss"' "$(grep -v '^#' <<<"$out" | grep syslogd)"
+eq "sh_set keeps comment" '# syslogd_flags="-ss"' "$(grep '^#' <<<"$out")"
+eq "sh_set appends" 'clear_tmp_enable="YES"' "$(sh_set_stream "$T/rc.conf" clear_tmp_enable YES | tail -1)"
+cp "$T/rc.conf" "$T/rc2"; sh_unset "$T/rc2" sendmail_enable
+eq "sh_unset" '# disabled by cp scripts: sendmail_enable="YES"' "$(grep sendmail "$T/rc2")"
+
+# ---------- sysctl.conf ----------
+cat >"$T/sysctl.conf" <<'EOF'
+# security.bsd.see_other_uids=0
+security.bsd.see_other_uids = 1
+net.inet.tcp.blackhole=0 # planted
+EOF
+eq "kv_eq_get spaces" 1 "$(kv_eq_get "$T/sysctl.conf" security.bsd.see_other_uids)"
+eq "kv_eq_get comment" 0 "$(kv_eq_get "$T/sysctl.conf" net.inet.tcp.blackhole)"
+out=$(kv_eq_set_stream "$T/sysctl.conf" security.bsd.see_other_uids 0)
+eq "kv_eq_set no blanks" "security.bsd.see_other_uids=0" "$(sed -n 2p <<<"$out")"
+eq "kv_eq_set appends" "kern.randompid=1" "$(kv_eq_set_stream "$T/sysctl.conf" kern.randompid 1 | tail -1)"
+
+# ---------- login.conf ----------
+cat >"$T/login.conf" <<'EOF'
+# comment default:\
+default:\
+	:passwd_format=md5:\
+	:copyright=/etc/COPYRIGHT:\
+	:minpasswordlen=6:\
+	:umask=022:
+
+standard:\
+	:tc=default:
+xuser:\
+	:minpasswordlen=4:\
+	:tc=default:
+EOF
+eq "logincap_get" md5 "$(logincap_get "$T/login.conf" default passwd_format)"
+eq "logincap_get other class" 4 "$(logincap_get "$T/login.conf" xuser minpasswordlen)"
+eq "logincap_get absent" "" "$(logincap_get "$T/login.conf" default passwordtime)"
+logincap_set_stream "$T/login.conf" default passwd_format sha512 >"$T/lc1"
+eq "logincap_set replace" sha512 "$(logincap_get "$T/lc1" default passwd_format)"
+eq "logincap_set other class untouched" 4 "$(logincap_get "$T/lc1" xuser minpasswordlen)"
+logincap_set_stream "$T/lc1" default passwordtime 90d >"$T/lc2"
+eq "logincap_set add" 90d "$(logincap_get "$T/lc2" default passwordtime)"
+eq "logincap_set add line" $'default:\\\n\t:passwordtime=90d:\\' "$(sed -n 2,3p "$T/lc2")"
+eq "logincap_set keeps umask" 022 "$(logincap_get "$T/lc2" default umask)"
+eq "logincap_set line count" $(( $(wc -l <"$T/login.conf") + 1 )) "$(wc -l <"$T/lc2")"
+
+# ---------- pkg delete -n output ----------
+pkgout='Checking integrity... done (0 conflicting)
+Deinstallation has been requested for the following 2 packages (of 0 packages in the universe):
+
+Installed packages to be REMOVED:
+	hydra: 9.5_1
+	xhydra: 9.5_1
+
+Number of packages to be removed: 2'
+eq "pkg_delete_parse new" $'hydra\nxhydra' "$(pkg_delete_parse <<<"$pkgout")"
+eq "pkg_delete_parse old" "john" "$(printf 'Installed packages to be REMOVED:\n\tjohn-1.9.0_8\n\nThe operation will free 10 MiB.\n' | pkg_delete_parse)"
+eq "pkg_strip_version" "py311-impacket" "$(pkg_strip_version <<<"py311-impacket-0.12.0")"
+
+# ---------- sockstat ----------
+ss='USER     COMMAND    PID   FD  PROTO  LOCAL ADDRESS         FOREIGN ADDRESS
+root     sshd        812   4  tcp6   *:22                  *:*
+root     sshd        812   5  tcp4   *:22                  *:*
+nobody   nc          999   3  tcp4   *:4444                *:*
+root     syslogd     600   6  udp4   127.0.0.1:514         *:*'
+eq "sockstat_parse rows" 4 "$(sockstat_parse <<<"$ss" | wc -l | tr -d ' ')"
+eq "sockstat_parse nc" $'tcp4\t*:4444\tnc\t999\tnobody' "$(sockstat_parse <<<"$ss" | grep nc)"
+eq "port_of v4" 4444 "$(port_of '*:4444')"
+eq "port_of addr" 514 "$(port_of 127.0.0.1:514)"
+eq "port_of v6" 22 "$(port_of '[::]:22')"
+
+# ---------- protected names ----------
+REQUIRED_SERVICES=(apache mysql); REQUIRED_PACKAGES=(nmap 'py3*-scapy')
+is_protected_pkg nmap; eq "protected required pkg" 0 $?
+is_protected_pkg py311-scapy; eq "protected glob pkg" 0 $?
+is_protected_pkg ap24-mod_php83 2>/dev/null; eq "protected service pkg" 0 $?
+is_protected_pkg mariadb106-server; eq "protected mysql pkg" 0 $?
+is_protected_pkg xfce4-panel; eq "protected desktop" 0 $?
+is_protected_pkg hydra; eq "hydra not protected" 1 $?
+eq "svc_key ssh" sshd "$(svc_key ssh)"; eq "svc_key samba" samba_server "$(svc_key smbd)"
+is_protected_service bluefire_engine; eq "engine protected" 0 $?
+is_protected_service apache24; eq "apache24 protected via apache" 0 $?
+is_protected_path /opt/bluefire/bin/engine; eq "engine path protected" 0 $?
+
+# ---------- master.passwd ----------
+cat >"$T/master.passwd" <<'EOF'
+root:$6$abc$xyz:0:0::0:0:Charlie &:/root:/bin/sh
+toor:*:0:0::0:0:Bourne-again Superuser:/root:
+ottilie::1003:1003::0:0:Ottilie:/home/ottilie:/bin/sh
+EOF
+MASTER_PASSWD=$T/master.passwd
+eq "user_hash" '$6$abc$xyz' "$(user_hash root)"
+eq "user_hash empty" "" "$(user_hash ottilie)"
+hash_locked '*'; eq "toor locked" 0 $?
+if command -v openssl >/dev/null; then
+  h=$(printf 'secret\n' | openssl passwd -6 -salt saltsalt -stdin)
+  printf 'alice:%s:1004:1004::0:0::/home/alice:/bin/sh\n' "$h" >>"$T/master.passwd"
+  pw_matches alice secret; eq "pw_matches yes" 0 $?
+  pw_matches alice wrong; eq "pw_matches no" 1 $?
+fi
+pw_matches ottilie ""; eq "pw_matches empty hash" 1 $?
+
+printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
+(( FAIL == 0 ))

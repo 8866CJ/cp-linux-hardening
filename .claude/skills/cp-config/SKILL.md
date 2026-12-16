@@ -1,101 +1,189 @@
 ---
 name: cp-config
-description: Turn a CyberPatriot Linux image README into a filled-in config.conf for the cp-linux hardening scripts. Use when the user pastes or points to a CyberPatriot README (Ubuntu, Linux Mint or Debian) and asks for the config, the conf file, or "set this image up".
+description: Turn a CyberPatriot (or Bluefire practice) README into a complete config.conf for the cp-linux-hardening scripts - Ubuntu, Linux Mint and Debian (config.conf at the repository root) or FreeBSD (freebsd/config.conf). Use when the user pastes or points to a README and asks for the config, the conf file, or "set this image up".
 ---
 
-# CyberPatriot README → config.conf
+# README → config.conf (Debian, Mint, Ubuntu, FreeBSD)
 
-You are given the README from a CyberPatriot Linux image. Produce one file, `config.conf`, that the scripts in this repository read. The config is a bash file that gets sourced as root, so it must be syntactically valid and contain nothing but assignments and comments.
+You are given the README of a CyberPatriot-style image. Produce ONE complete config file that the scripts read. The file is bash, sourced as root: only assignments and comments, and `bash -n` must pass.
 
-Start from `config.conf.example` in the repository root: keep its variable names and order. `configs/` holds two finished examples made from real READMEs; read one if you are unsure of the style.
+**Write every option, not only the ones the README touches.** A teammate must be able to read the file top to bottom and see each decision. Start from the example for the platform, keep its variable names and order, and set each value from the README or keep the default.
+
+| Platform | How to tell | Start from | Write to | Next command |
+|---|---|---|---|---|
+| Ubuntu 22/24, Mint 21/22, Debian 12 | README says Ubuntu/Mint/Debian; apt package names | `config.conf.example` | `config.conf` | `sudo ./run-all.sh --audit` |
+| FreeBSD 14/15 | README says FreeBSD; pf, rc.conf, pkg, doas, wheel | `freebsd/config.conf.example` | `freebsd/config.conf` | `sudo ./freebsd/full-audit.sh`, then `sudo ./freebsd/run-all.sh --audit` |
+
+`configs/` holds finished Linux examples made from real READMEs; read one if you are unsure of the style.
 
 ## The one rule that matters
 
-Every value must come from the README text. Never add a user, service or package because it is "usually" there, and never carry anything over from another image. The same thing can be required on one image and a scored removal on another (Wireshark and vsftpd both have been). If the README does not say, leave the list empty and say so in your reply.
+Every README-derived value must come from the README text. Never add a user, service or package because it is "usually" there, and never carry anything over from another image. The same thing can be required on one image and a scored removal on another (Wireshark, nmap and vsftpd all have been). If the README does not say, leave the list empty and say so in your reply.
 
-## How to read the README
+## README-derived settings (both platforms)
 
 | README text | Variable | Notes |
 |---|---|---|
-| "Authorized Administrators:" list | `AUTHORIZED_ADMINS` | Names only. Drop "(you)" and every `password:` line. |
-| "Authorized Users:" list | `AUTHORIZED_USERS` | One name per line in the README; all of them. |
-| The administrator marked "(you)" | `CURRENT_USER` | Exactly one. If none is marked, ask. |
-| "Critical Services:" list, and sentences such as "sshd is a critical service", "the FTP server must remain operational" | `REQUIRED_SERVICES` | Use the systemd name: `sshd`, `vsftpd`, `apache2`, `nginx`, `smbd`, `mysql`. |
-| Software that must be present: "default web browser should be Firefox", "must have access to Thunderbird and Perl", "X is an authorized program" | `REQUIRED_PACKAGES` | apt package names, see below. Authorized-but-suspicious tools go here too, so the scripts will not remove them. |
-| "Management now requires X installed", or required software that the image may lack | `INSTALL_PACKAGES` | Only when the README asks for it to be installed or present. |
+| "Authorized Administrators" list | `AUTHORIZED_ADMINS` | Names only. Drop "(you)" and every `password:` line. |
+| "Authorized Users" list | `AUTHORIZED_USERS` | All of them. |
+| The administrator marked "(you)" / "You are logged in as X" | `CURRENT_USER` | Exactly one. If none is marked, ask. |
+| "Critical Services", and sentences such as "sshd must remain reachable", "the FTP server must stay up" | `REQUIRED_SERVICES` | Linux: systemd names (`sshd`, `vsftpd`, `apache2`, `nginx`, `smbd`, `mysql`). FreeBSD: rc.d names (`sshd`, `vsftpd`, `apache24`, `nginx`, `samba_server`, `mysql-server`, `named`); the common aliases are understood either way. |
+| Software that must be present: "default browser should be Firefox", "nmap is an authorized security tool" | `REQUIRED_PACKAGES` | Package names, see below. Authorized-but-suspicious tools go here so nothing removes them. |
+| "Management requires X installed" | `INSTALL_PACKAGES` | Only when the README asks for it to be installed or present. |
 | "Create a group called G" | `GROUPS_CREATE=(G)` | |
-| "Add user U to group G" / "add the new members: a, b, c" | `GROUP_ADD=("a:G" "b:G" "c:G")` | One `"user:group"` entry per user. |
+| "Add user U to group G" | `GROUP_ADD=("U:G")` | One `"user:group"` entry per user. |
 | "Create a new (administrator) account for U" | `NEW_USERS=("U:admin")` or `("U:standard")` | Also add U to the matching authorized list. |
 | "U must change password at next login" | `FORCE_PW_CHANGE=(U)` | |
-| An administrator whose listed password is weak | `SET_PASSWORDS` | See "Passwords". |
-| "FTP users may log in only as anonymous" | `FTP_MODE="anonymous-only"` | Set `FTP_ROOT` to the directory the README names for FTP files. Leave `FTP_ANON_ROOT="/var/ftp"`. |
-| Directories whose files are "business-related and should not be removed" | `MEDIA_KEEP_PATHS` | Add them to the default `(/srv /var/www)`. |
+| An administrator whose listed password is weak; new accounts | `SET_PASSWORDS` | See "Passwords". |
+| "FTP users may log in only as anonymous" | `FTP_MODE="anonymous-only"` | Set `FTP_ROOT` to the directory the README names. |
+| Directories whose files are "business-related and should not be removed" | `MEDIA_KEEP_PATHS` | Add them to the default list. |
 | "This machine routes / forwards traffic" | `ALLOW_IP_FORWARD="yes"` | Otherwise `"no"`. |
+| A port the README needs that no required service explains | Linux `UFW_ALLOW`, FreeBSD `FW_ALLOW` | e.g. `("8080/tcp")`. Ports of required services are opened automatically. |
+| FreeBSD: "use pf" / "use ipfw" / "do not change the firewall" | `FIREWALL="pf"`, `"ipfw"` or `"none"` | pf is the default. `"none"` when the README forbids touching it. |
 
 ### Package names
 
-`REQUIRED_PACKAGES` and `INSTALL_PACKAGES` take apt names, not product names:
+| README says | Ubuntu / Mint | Debian | FreeBSD (pkg) |
+|---|---|---|---|
+| Firefox | `firefox` | `firefox-esr` | `firefox` (or `firefox-esr`) |
+| Chromium | `chromium` (Mint), `chromium-browser` (Ubuntu) | `chromium` | `chromium` |
+| Thunderbird | `thunderbird` | `thunderbird` | `thunderbird` |
+| Wireshark (authorized) | `'wireshark*' 'libwireshark*'` | same | `wireshark` |
+| nmap (authorized) | `nmap` | `nmap` | `nmap` |
+| Apache | covered by `REQUIRED_SERVICES=(apache2)` | same | covered by `REQUIRED_SERVICES=(apache24)` |
+| PHP | `'php*'` | `'php*'` | `'php8*'` |
+| MySQL / MariaDB | covered by `REQUIRED_SERVICES=(mysql)` | same | covered by `REQUIRED_SERVICES=(mysql-server)` |
+| X2Go server | `x2goserver` | `x2goserver` | - |
+| OpenSSH | covered by `REQUIRED_SERVICES=(sshd)`; do not list it | same | same (sshd is in base) |
 
-| README says | Ubuntu / Mint | Debian |
-|---|---|---|
-| Firefox | `firefox` | `firefox-esr` |
-| Chromium | `chromium` (Mint), `chromium-browser` (Ubuntu) | `chromium` |
-| Google Chrome | `google-chrome-stable` | `google-chrome-stable` |
-| Thunderbird | `thunderbird` | `thunderbird` |
-| Wireshark (when authorized) | `'wireshark*' 'libwireshark*'` | same |
-| X2Go server | `x2goserver` | `x2goserver` |
-| OpenSSH | covered by `REQUIRED_SERVICES=(sshd)`; do not list it | same |
-
-Quote any entry containing `*`. If you are not sure of a package name, use your best guess and tell the user: audit mode reports names it cannot find.
+Quote any entry containing `*`. If you are not sure of a name, use your best guess and tell the user: audit mode reports names it cannot find.
 
 ### Passwords
 
 - Never copy the README's passwords into the config, except as described here.
-- A README password is weak if it is a plain word or name, equals the user name, or is shorter than 10 characters with no symbols (`alice`, `stormsend`). For each weak one add `'user:NewPassword'` to `SET_PASSWORDS`, with a new password of 14 or more characters mixing cases, digits and a symbol. Use single quotes. Tell the user which accounts you did this for, and that the new passwords are in the file.
-- Never add `CURRENT_USER` to `SET_PASSWORDS`. The README says the auto-login account's password need not change, and changing it can lock the team out.
-- If no password is weak, `SET_PASSWORDS=()`.
+- A README password is weak if it is a plain word or name, equals the user name, or is shorter than 10 characters with no symbols. For each weak one add `'user:NewPassword'` to `SET_PASSWORDS`, with a new password of 14+ characters mixing cases, digits and a symbol. Single quotes. Tell the user which accounts and that the new passwords are in the file.
+- Never add `CURRENT_USER` to `SET_PASSWORDS`: the README says your own password need not change, and changing it can lock the team out.
+- If no password is weak, `SET_PASSWORDS=()`. (FreeBSD: `WEAK_PW_FIX="yes"` gives empty or guessable passwords of other accounts a generated one, saved in `/root/cp-state/generated-passwords.txt`.)
 
-### Leave these alone on a first config
+## Every option
 
-- `DISABLE_SERVICES=()`, `REMOVE_PACKAGES=()`, `REMOVE_FILES=()`: these are decisions made after reading the audit output, not the README. Only fill them if the user gives you audit output, and then only with items the README does not require.
-- `FORENSICS_DONE="no"`, unless the user says the forensics questions are already answered.
-- `UFW_ALLOW=()`: ports for required services are opened automatically.
-- Policy values (`PASS_MINLEN=12`, `PASS_MAX_DAYS=90`, `PASS_MIN_DAYS=2`, `PASS_REMEMBER=5`, `ENABLE_LOCKOUT="ask"`, `SYSCTL_EXTRA="yes"`): keep the defaults unless the README states a number.
+Set each switch to `"yes"` unless the README forbids what it does; a `"no"` turns that change into a report. When you set one to `"no"`, put the README sentence above it.
+
+### Linux (`config.conf`)
+
+| Variable | Default | Set it differently when |
+|---|---|---|
+| `AUTHORIZED_ADMINS`, `AUTHORIZED_USERS`, `CURRENT_USER` | README | - |
+| `REQUIRED_SERVICES`, `REQUIRED_PACKAGES`, `INSTALL_PACKAGES` | README | - |
+| `DISABLE_SERVICES`, `REMOVE_PACKAGES`, `REMOVE_FILES` | `()` | only from audit output, never for README-required items |
+| `GROUPS_CREATE`, `GROUP_ADD`, `NEW_USERS`, `SET_PASSWORDS`, `FORCE_PW_CHANGE` | README | - |
+| `FORENSICS_DONE` | `"no"` | the user says every forensics question is answered |
+| `MEDIA_KEEP_PATHS` | `(/srv /var/www)` | README names business media directories |
+| `UFW_ALLOW` | `()` | README needs a port no required service explains |
+| `PASS_MINLEN` / `PASS_MAX_DAYS` / `PASS_MIN_DAYS` / `PASS_REMEMBER` | `12` / `90` / `2` / `5` | README states a number |
+| `PASS_CLASSES` | `"yes"` | README forbids complexity rules |
+| `ENABLE_LOCKOUT` | `"ask"` | `"yes"` for unattended runs on a snapshot; `"no"` if the README forbids lockout |
+| `SYSCTL_EXTRA`, `SYSCTL_PER_INTERFACE` | `"yes"` | - |
+| `ALLOW_IP_FORWARD` | `"no"` | README says the machine routes, or Docker/LXD is required |
+| `SUDOERS_FIX`, `SUID_FIX`, `PERSIST_UNIT_FIX` | `"yes"` | README authorizes a NOPASSWD rule, a SUID tool, or a custom unit |
+| `DM_HARDEN` | `"yes"` | README says the display manager must stay as it is |
+| `ADMIN_ONLY_GROUPS` | `(adm lpadmin)` | README gives a non-admin one of these groups |
+| `CHROMIUM_PROFILE_HARDEN`, `CHROMIUM_CLOSE` | `"yes"` | - |
+| `APACHE_HARDEN` | `"yes"` | - |
+| `POSTFIX_MYNETWORKS` | `"127.0.0.0/8 [::ffff:127.0.0.0]/104 [::1]/128"` | README says LAN machines relay mail: add the LAN |
+| `PURGE_GAMES_SECTION` | `"yes"` | README authorizes a game |
+| `FTP_MODE` / `FTP_ROOT` / `FTP_ANON_ROOT` | `""` / `"/srv/ftp"` / `"/var/ftp"` | README describes anonymous FTP and its directory |
+
+### FreeBSD (`freebsd/config.conf`)
+
+| Variable | Default | Set it differently when |
+|---|---|---|
+| `AUTHORIZED_ADMINS`, `AUTHORIZED_USERS`, `CURRENT_USER` | README | - (practice images log in `student` automatically) |
+| `REQUIRED_SERVICES`, `REQUIRED_PACKAGES`, `INSTALL_PACKAGES` | README | rc.d names / pkg names |
+| `GROUPS_CREATE`, `GROUP_ADD`, `NEW_USERS`, `SET_PASSWORDS`, `FORCE_PW_CHANGE` | README | - |
+| `FORENSICS_DONE` | `"no"` | the user says every forensics question is answered |
+| `DISABLE_SERVICES`, `REMOVE_PACKAGES`, `REMOVE_FILES` | `()` | only from audit output |
+| `MEDIA_KEEP_PATHS` | `(/usr/local/www /srv /var/ftp /home/ftp)` | README names business media directories |
+| `USER_DELETE`, `HIDDEN_USER_FIX`, `UID0_FIX`, `TOOR_LOCK` | `"yes"` | README authorizes an extra or system account |
+| `ADMIN_GROUP_FIX` | `"yes"` | - |
+| `ADMIN_ONLY_GROUPS` | `(operator)` | README gives a non-admin the operator group |
+| `DOAS_FIX`, `SUDOERS_FIX` | `"yes"` | README authorizes a no-password rule |
+| `ROOT_EMPTY_LOCK` | `"yes"` | - |
+| `PASS_MINLEN` / `PASS_MAX_DAYS` | `12` / `90` | README states a number (`PASS_MIN_DAYS`, `PASS_REMEMBER`, `ENABLE_LOCKOUT` have no FreeBSD equivalent) |
+| `PASS_CLASSES` | `"yes"` | README forbids complexity rules |
+| `LOGIN_CONF_FIX`, `PASSWDQC_ENABLE`, `NULLOK_FIX`, `PASSWORD_EXPIRY_FIX`, `WEAK_PW_FIX` | `"yes"` | - |
+| `SSH_HARDEN`, `SSH_EXTRA` | `"yes"` | README requires root SSH logins or X11 forwarding |
+| `FIREWALL` | `"pf"` | `"ipfw"` if the README asks for ipfw; `"none"` if it forbids firewall changes |
+| `FIREWALL_ENABLE`, `PF_REWRITE` | `"yes"` | `PF_REWRITE="no"` if the README says the existing pf.conf must be kept |
+| `FW_ALLOW` | `()` | README needs a port no required service explains |
+| `REQUIRED_SERVICES_START` | `"yes"` | - |
+| `SYSLOGD_NO_NETWORK` | `"yes"` | README says this machine is a log server |
+| `SENDMAIL_DISABLE` | `"yes"` | README requires sendmail / local mail delivery |
+| `INETD_DISABLE` | `"yes"` | README requires a service run from inetd |
+| `PKG_REMOVE_PROHIBITED`, `PURGE_GAMES_SECTION` | `"yes"` | README authorizes a tool or game (also list it in `REQUIRED_PACKAGES`) |
+| `MEDIA_DELETE` | `"yes"` | - |
+| `PERM_FIX`, `WORLD_WRITABLE_FIX`, `SUID_FIX`, `CHFLAGS_FIX` | `"yes"` | - |
+| `SYSCTL_FIX`, `SYSCTL_EXTRA`, `LOADER_FIX`, `RC_HARDEN` | `"yes"` | - |
+| `ALLOW_IP_FORWARD` | `"no"` | README says the machine routes |
+| `CRON_FIX`, `RCLOCAL_FIX`, `RCD_FIX`, `SHELL_RC_FIX`, `LISTENER_KILL` | `"yes"` | - |
+| `KLD_FIX` / `KLD_REMOVE` | `"yes"` / `(linux linux64 linux_common if_tap if_tuntap if_bridge dtraceall dtrace fbt systrace)` | README requires Linux binaries (drop `linux*`), bridging/VMs (drop `if_*`), or DTrace |
+| `DM_HARDEN` | `"yes"` | README says the display manager must stay as it is |
+| `APACHE_HARDEN`, `NGINX_HARDEN`, `PHP_HARDEN`, `VSFTPD_HARDEN`, `SAMBA_HARDEN`, `MYSQL_HARDEN` | `"yes"` | only act on required services; `MYSQL_HARDEN="no"` if the README says remote database clients connect |
+| `CHROMIUM_PROFILE_HARDEN`, `CHROMIUM_CLOSE`, `FIREFOX_POLICY` | `"yes"` | - |
+| `FTP_MODE` / `FTP_ROOT` | `""` / `"/var/ftp"` | README describes anonymous FTP and its directory |
+| `PERIODIC_FIX`, `FREEBSD_UPDATE`, `PKG_UPGRADE`, `PKG_AUDIT` | `"yes"` | README forbids upgrading (e.g. a pinned application version) |
 
 ## Output
 
-1. Write the file as `config.conf` (or the path the user names). Above each block put a short comment quoting the README sentence it came from, so a teammate can check it.
-2. Check it: `bash -n config.conf` must pass, and every name in `AUTHORIZED_ADMINS` and `AUTHORIZED_USERS` must be lower case with no spaces.
+1. Write the whole file (every variable of the platform's example, in its order). Above each README-derived block put a short comment quoting the README sentence it came from.
+2. Check it: `bash -n <file>` must pass, and every name in `AUTHORIZED_ADMINS` and `AUTHORIZED_USERS` must be lower case with no spaces.
 3. Count the names against the README. A dropped or misspelled authorized user gets that account deleted.
-4. Reply briefly with: the admins and users count, required services and packages, the README tasks you encoded, any weak passwords replaced, and anything the README asks for that the config cannot express (those must be done by hand). Typical hand items: display manager must stay as it is, browser must come from a PPA rather than a snap, time zone must not change.
-5. Give the next command: `sudo ./run-all.sh --audit`.
+4. Reply briefly: admins and users count, required services and packages, the README tasks you encoded, weak passwords replaced, switches you set to "no" and why, and what the config cannot express (to be done by hand): display manager must stay, browser must come from a particular source, time zone must not change, a firewall other than pf/ipfw/UFW.
+5. Give the next command from the platform table above.
 
 ## Things README text often hides
 
 - A new employee in a group task ("Mariya is a new employee, add mariya to pioneers") is already in the authorized list; do not add them to `NEW_USERS` unless the README says to create the account.
-- "Do not stop or disable the CCS Client" needs no config; the scripts never touch it.
-- A service named in the scenario prose but not under "Critical Services" still counts if the sentence says it must stay working.
-- If the README names a firewall other than UFW, say so; the scripts only manage UFW.
+- "Do not stop or disable the CCS Client / the scoring engine" needs no config: anything named ccs, cyberpatriot, bluefire or scoring is never touched (FreeBSD practice engine: rc.d `bluefire_engine`, `/opt/bluefire`).
+- A service named in the scenario prose but not under "Critical Services" still counts if the sentence says it must stay working ("Administrators manage this machine remotely, so the OpenSSH server must remain installed and reachable" → `REQUIRED_SERVICES=(sshd)`).
+- "Authorized security tools: nmap" → `REQUIRED_PACKAGES=(nmap)`; otherwise the software module offers it for removal.
+- Linux: if the README names a firewall other than UFW, say so; the Linux scripts only manage UFW. FreeBSD: "Company policy is to use pf ... Do not replace it" → `FIREWALL="pf"`.
 
-## Example
+## Example (FreeBSD)
 
 README excerpt:
+
+```
+You are logged in as wren. Do not change that account's password ...
+Administrators manage this machine remotely, so the OpenSSH server must remain installed and reachable.
+Company policy is to use pf (the OpenBSD packet filter) as the host firewall on this machine.
+Authorized administrators: wren (you); corin — password: Keel&Lantern58
+Authorized users: dagny, ferris, ottilie
+Critical services: OpenSSH server (sshd)
+Authorized security tools: nmap
+```
+
+Lines that follow from it (the rest of the file keeps the example's defaults, all written out):
+
+```bash
+AUTHORIZED_ADMINS=(wren corin)
+AUTHORIZED_USERS=(dagny ferris ottilie)
+CURRENT_USER="wren"
+REQUIRED_SERVICES=(sshd)
+REQUIRED_PACKAGES=(nmap)
+SET_PASSWORDS=()               # "Keel&Lantern58" is long and mixed: not weak
+FIREWALL="pf"                  # "Company policy is to use pf ... Do not replace it"
+```
+
+## Example (Linux)
 
 ```
 Your boss has decided that the default web browser should be the latest stable version of Chromium.
 Barrison is a new employee. Please add the user "bselmy" to the "queensguard" group.
 sshd is a critical service and needs to remain enabled.
-Authorized Administrators:
-dtargaryen (you)
-        password: M0th3r0fDr@g0ns
-rbaratheon
-        password: stormsend
-Authorized Users:
-tlannister
-bselmy
+Authorized Administrators: dtargaryen (you) password: M0th3r0fDr@g0ns; rbaratheon password: stormsend
+Authorized Users: tlannister, bselmy
 ```
-
-Config lines that follow from it:
 
 ```bash
 AUTHORIZED_ADMINS=(dtargaryen rbaratheon)
@@ -103,7 +191,6 @@ AUTHORIZED_USERS=(tlannister bselmy)
 CURRENT_USER="dtargaryen"
 REQUIRED_SERVICES=(sshd)
 REQUIRED_PACKAGES=(chromium 'chromium-*')
-INSTALL_PACKAGES=()
 GROUP_ADD=("bselmy:queensguard")
 SET_PASSWORDS=('rbaratheon:<new 14+ character password>')   # "stormsend" is a plain word
 ```

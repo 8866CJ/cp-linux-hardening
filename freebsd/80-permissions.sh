@@ -1,0 +1,154 @@
+#!/usr/bin/env bash
+# 80-permissions.sh - permissions, ownership and file flags on FreeBSD. Catalog: "File permissions & ownership".
+# Fixes: the account databases and key config files (PERM_FIX), world-writable files under system trees
+# (WORLD_WRITABLE_FIX), SUID/SGID on shells and on files neither base nor a package installed (SUID_FIX), and
+# immutable/append-only flags (chflags schg/sappnd/uchg/uappnd) on config and start-up files (CHFLAGS_FIX).
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/common.sh"
+cp_init "PERMISSIONS" "$@"
+
+SECURELEVEL=$(sysctl -n kern.securelevel 2>/dev/null || echo -1)
+
+check_file() { # path max-mode owner group source
+  local p=$1 max=$2 o=$3 g=$4 src=$5 cur own
+  [[ -e $p ]] || return 0
+  cur=$(file_mode "$p"); own=$(stat -f '%Su:%Sg' "$p" 2>/dev/null)
+  if (( (8#$cur & ~8#$max) != 0 )); then
+    if [[ ${PERM_FIX,,} == no ]]; then report "$p is mode $cur (want $max or stricter) [$src]"
+    else fix "chmod $max $p (was $cur) [$src]" chmod "$max" "$p"; fi
+  else ok "$p mode $cur"; fi
+  if [[ $own != "$o:$g" ]]; then
+    if [[ ${PERM_FIX,,} == no ]]; then report "$p is owned by $own (want $o:$g) [$src]"
+    else fix "chown $o:$g $p (was $own) [$src]" chown "$o:$g" "$p"; fi
+  fi
+}
+
+section "Account databases and key system files"
+STD="FreeBSD default"
+check_file /etc/master.passwd 600 root wheel "$STD; scored on the practice images"
+check_file /etc/spwd.db       600 root wheel "$STD"
+check_file /etc/passwd        644 root wheel "$STD"
+check_file /etc/pwd.db        644 root wheel "$STD"
+check_file /etc/group         644 root wheel "$STD"
+check_file /etc/login.conf    644 root wheel "$STD"
+check_file /etc/login.conf.db 644 root wheel "$STD"
+check_file /etc/crontab       644 root wheel "$STD"
+check_file /etc/rc.conf       644 root wheel "$STD"
+check_file /etc/sysctl.conf   644 root wheel "$STD"
+check_file /etc/fstab         644 root wheel "$STD"
+check_file /etc/hosts         644 root wheel "$STD"
+check_file /etc/syslog.conf   644 root wheel "$STD"
+check_file /etc/newsyslog.conf 644 root wheel "$STD"
+check_file /boot/loader.conf  644 root wheel "$STD"
+check_file /etc/pf.conf       600 root wheel "firewall rules readable only by root"
+check_file /root              750 root wheel "$STD (root's home)"
+check_file /var/cron/tabs     700 root wheel "$STD"
+for f in /var/cron/tabs/*; do [[ -f $f ]] && check_file "$f" 600 root wheel "cron table of ${f##*/}"; done
+check_file /usr/local/etc/sudoers 440 root wheel "sudo default"
+for f in /usr/local/etc/sudoers.d/*; do [[ -f $f ]] && check_file "$f" 440 root wheel "sudo default"; done
+check_file "$DOAS_CONF" 640 root wheel "doas refuses a doas.conf others can write"
+for f in /etc/pam.d/*; do [[ -f $f ]] && check_file "$f" 644 root wheel "$STD"; done
+if [[ -f /etc/ssh/sshd_config ]]; then check_file /etc/ssh/sshd_config 644 root wheel "$STD"; fi
+for k in /etc/ssh/ssh_host_*_key /usr/local/etc/ssh/ssh_host_*_key; do [[ -f $k ]] && check_file "$k" 600 root wheel "$STD"; done
+
+# ---------- world-writable ----------
+section "World-writable files in system directories"
+n=0
+while IFS= read -r -d '' f; do
+  is_protected_path "$f" && continue
+  n=$((n+1))
+  if [[ ${WORLD_WRITABLE_FIX,,} == no ]]; then report "world-writable: $f ($(file_mode "$f"))"
+  else fix "chmod o-w $f (was $(file_mode "$f"), world-writable)" chmod o-w "$f"; fi
+done < <(find /etc /usr /boot /root /var/cron -xdev -type f -perm -0002 -print0 2>/dev/null)
+(( n )) || ok "no world-writable files under /etc, /usr, /boot, /root, /var/cron"
+while IFS= read -r -d '' f; do
+  is_protected_path "$f" && continue
+  report "world-writable: $f ($(stat -f '%Lp %Su' "$f")) - fix by hand if it is not meant to be: chmod o-w"
+done < <(find -H /opt /srv /var /home -xdev \( -path /var/tmp -o -path /var/cron -o -path '*/.cache' \) -prune -o -type f -perm -0002 -print0 2>/dev/null)
+while IFS= read -r -d '' d; do
+  is_protected_path "$d" && continue
+  report "world-writable directory without the sticky bit: $d ($(file_mode "$d"))"
+done < <(find / -xdev -type d -perm -0002 ! -perm -1000 -print0 2>/dev/null)
+
+# ---------- SUID / SGID ----------
+section "SUID / SGID programs"
+# Usual set on FreeBSD 14/15 with Xfce, sudo and doas. Anything else is checked against base and pkg.
+USUAL=" /usr/bin/su /usr/bin/passwd /usr/bin/yppasswd /usr/bin/chpass /usr/bin/chfn /usr/bin/chsh /usr/bin/ypchpass
+ /usr/bin/ypchfn /usr/bin/ypchsh /usr/bin/login /usr/bin/crontab /usr/bin/at /usr/bin/atq /usr/bin/atrm /usr/bin/batch
+ /usr/bin/lock /usr/bin/opieinfo /usr/bin/opiepasswd /usr/bin/quota /usr/bin/wall /usr/bin/write /usr/bin/newgrp
+ /usr/bin/lpq /usr/bin/lpr /usr/bin/lprm /usr/bin/btsockstat /usr/bin/netstat /usr/bin/fstat
+ /sbin/ping /sbin/ping6 /sbin/shutdown /sbin/poweroff /sbin/mksnap_ffs /usr/sbin/traceroute /usr/sbin/traceroute6
+ /usr/sbin/timedc /usr/sbin/trpt /usr/sbin/authpf /usr/sbin/authpf-noip /usr/sbin/ppp /usr/sbin/lpc
+ /usr/libexec/ssh-keysign /usr/libexec/dma /usr/libexec/dma-mbox-create /usr/libexec/sendmail/sendmail
+ /usr/local/bin/sudo /usr/local/bin/sudoedit /usr/local/bin/doas /usr/local/libexec/Xorg.wrap /usr/local/bin/Xorg
+ /usr/local/libexec/dbus-daemon-launch-helper /usr/local/lib/polkit-1/polkit-agent-helper-1 /usr/local/bin/pkexec
+ /usr/local/share/chromium/chrome-sandbox /usr/local/bin/fusermount /usr/local/bin/fusermount3 /usr/local/sbin/lightdm-guest-account
+ /usr/local/libexec/xscreensaver/xscreensaver-auth /usr/local/bin/xscreensaver "
+REF=$(base_ref_mtime); REF=${REF:-0}
+from_base() { in_base_tree "$1" && (( $(file_mtime "$1") <= REF + 86400 )); }
+while IFS= read -r -d '' f; do
+  is_protected_path "$f" && continue
+  mode=$(stat -f %Sp "$f")
+  case ${f##*/} in
+    sh|csh|tcsh|bash|zsh|ksh*|mksh|dash|fish|find|vi|vim*|nvi|ex|nano|ee|less|more|python*|perl*|ruby*|lua*|php*|awk|nawk|gawk|sed|\
+    cp|mv|cat|tar|bsdtar|nmap|nc|ncat|socat|env|tee|dd|node|tclsh*|wish*|expect|install|chmod|chown|rsync|gdb|lldb|git|nohup|xargs|script)
+      if [[ ${SUID_FIX,,} != no ]]; then fix "remove SUID/SGID from $f ($mode): a shell or tool with root rights" chmod u-s,g-s "$f"
+      else report "DANGEROUS SUID/SGID: $f ($mode) - remove the bit: chmod u-s,g-s $f"; fi
+      continue ;;
+  esac
+  owner=""; is_pkg_file "$f" && owner=$(pkg_owner "$f")
+  if [[ -n $owner ]] || from_base "$f"; then
+    [[ $USUAL == *" $f "* || $USUAL == *" $f"$'\n'* ]] && continue
+    report "unusual SUID/SGID: $f ($mode, from ${owner:-base}) - if it should not have it: chmod u-s,g-s $f"
+  elif [[ ${SUID_FIX,,} != no ]]; then
+    # A SUID/SGID file neither base nor a package installed is a planted root shell or helper.
+    fix "remove SUID/SGID from $f ($mode; from no package and not base, changed $(stat -f %Sm "$f"))" chmod u-s,g-s "$f"
+  else
+    report "SUID/SGID file from no package and not base: $f ($mode) - chmod u-s,g-s $f"
+  fi
+done < <(find / -xdev \( -perm -4000 -o -perm -2000 \) -type f -print0 2>/dev/null)
+
+# ---------- chflags ----------
+section "Immutable and append-only files (chflags)"
+info "kern.securelevel = $SECURELEVEL (above 0 the system flags schg/sappnd cannot be cleared until a reboot with kern_securelevel_enable=NO)"
+EXPECTED_FLAGGED=" /var/empty "
+nf=0
+while IFS= read -r -d '' f; do
+  [[ $EXPECTED_FLAGGED == *" $f "* ]] && continue
+  is_protected_path "$f" && continue
+  fl=$(file_flags "$f"); nf=$((nf+1))
+  case $f in
+    /var/log/*) report "$f has flags $fl (append-only logs can be deliberate hardening; clear with chflags nosappnd if it blocks the README)"; continue ;;
+  esac
+  sysflag=0; [[ $fl =~ (^|,)(schg|schange|simmutable|sappnd|sappend|sunlnk)(,|$) ]] && sysflag=1
+  if [[ ${CHFLAGS_FIX,,} == no ]]; then report "$f has flags $fl - nobody can change it until cleared: chflags noschg,nosappnd,nouchg,nouappnd $f"
+  elif (( sysflag && SECURELEVEL > 0 )); then report "$f has system flags $fl and securelevel is $SECURELEVEL - clear after a reboot with kern_securelevel_enable=NO"
+  else fix "clear flags $fl on $f (stops it from being edited or deleted)" clear_flags "$f"; fi
+done < <(find -H /etc /usr/local/etc /usr/local/bin /usr/local/sbin /root /boot /var/cron /var/spool /var/log /opt /srv /tmp /var/tmp /home -xdev \
+           \( -path '/boot/kernel*' -o -path '*/.cache' \) -prune -o \
+           -flags +schg,sappnd,uchg,uappnd,sunlnk,uunlnk -print0 2>/dev/null)
+(( nf )) || ok "no file in /etc, /usr/local, /root, /boot, cron, logs, /opt, /tmp or /home has an immutable or append-only flag"
+
+# ---------- unowned ----------
+section "Files with no owner (report only)"
+# -prune: report the top of an ownerless tree once, not every file inside it.
+while IFS= read -r f; do
+  case $f in
+    /home/*|/usr/home/*) report "no valid owner: $f - usually the home of an account that was deleted without its files. After forensics: rm -r $f" ;;
+    *) report "no valid owner or group: $f" ;;
+  esac
+done < <(find -H /etc /home /opt /srv /var /usr/local /root -xdev \( -nouser -o -nogroup \) -print -prune 2>/dev/null | head -40)
+
+section "Home directories (report only)"
+for h in /home/*; do
+  [[ -d $h ]] || continue
+  u=${h##*/}; own=$(file_owner "$h"); m=$(file_mode "$h")
+  [[ $own == "$u" || $own == root ]] || report "$h is owned by $own"
+  (( 8#$m & 8#002 )) && report "$h is world-writable ($m)"
+  for r in .profile .shrc .cshrc .login .ssh .ssh/authorized_keys; do
+    [[ -e $h/$r ]] || continue
+    rm_=$(file_mode "$h/$r"); ro=$(file_owner "$h/$r")
+    (( 8#$rm_ & 8#022 )) && report "$h/$r is writable by others ($rm_) - anyone could plant commands in it"
+    [[ $ro == "$u" || $ro == root ]] || report "$h/$r is owned by $ro"
+  done
+done
+cp_done

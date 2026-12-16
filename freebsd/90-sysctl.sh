@@ -1,0 +1,114 @@
+#!/usr/bin/env bash
+# 90-sysctl.sh - kernel security settings on FreeBSD: sysctls (/etc/sysctl.conf and the running kernel), boot loader
+# tunables (/boot/loader.conf) and rc.conf switches. Catalog: "Kernel / sysctl".
+# /etc/sysctl.conf lines are written "key=value" with no blanks (rc.d/sysctl splits on them). Every value is also
+# set in the running kernel at once, so nothing waits for a reboot (loader tunables do: they apply at next boot).
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/common.sh"
+cp_init "SYSCTL" "$@"
+
+F=/etc/sysctl.conf
+sysctl_both() { kv_eq_set "$F" "$1" "$2" && sysctl "$1=$2"; }
+# value_ok expect current: "N" exact, "!N" anything but N
+value_ok() { if [[ $1 == '!'* ]]; then [[ -n $2 && $2 != "${1#!}" ]]; else [[ $2 == "$1" ]]; fi; }
+
+want() { # key value(to write) source [expect for the running value, default = value]
+  local k=$1 v=$2 src=$3 exp=${4:-$2} cur fv
+  cur=$(sysctl -n "$k" 2>/dev/null)
+  if [[ -z $cur ]]; then info "$k does not exist on this kernel - skipped"; return; fi
+  fv=$(kv_eq_get "$F" "$k")
+  if value_ok "$exp" "$cur" && [[ -n $fv ]] && value_ok "$exp" "$fv"; then ok "$k = $cur (and in $F)"; return; fi
+  fix "$k=$v in $F and now (file: ${fv:-not set}, running: $cur) [$src]" sysctl_both "$k" "$v"
+  local other; other=$(grep -lE "^[[:space:]]*${k//./\\.}[[:space:]]*=" /etc/sysctl.conf.local /etc/sysctl.kld.d/*.conf 2>/dev/null | tr '\n' ' ')
+  [[ -n $other ]] && report "$k is also set in: $other- check that file does not undo it"
+  return 0
+}
+
+section "security.bsd: what users can see and do to other users' processes"
+if [[ ${SYSCTL_FIX,,} == no ]]; then
+  skip "sysctl settings not changed (SYSCTL_FIX=no); running values:"
+  for k in security.bsd.see_other_uids security.bsd.see_other_gids security.bsd.unprivileged_proc_debug net.inet.tcp.blackhole; do info "$k = $(sysctl -n $k 2>/dev/null)"; done
+else
+  S="FreeBSD security(7) / bsdinstall hardening menu"
+  want security.bsd.see_other_uids 0 "$S; scored on the practice images"
+  want security.bsd.see_other_gids 0 "$S"
+  want security.bsd.see_jail_proc 0 "$S"
+  want security.bsd.unprivileged_read_msgbuf 0 "$S"
+  want security.bsd.unprivileged_proc_debug 0 "$S"
+  want security.bsd.hardlink_check_uid 1 "$S"
+  want security.bsd.hardlink_check_gid 1 "$S"
+
+  section "Network stack"
+  want net.inet.tcp.blackhole 2 "$S (closed ports answer nothing)"
+  want net.inet.udp.blackhole 1 "$S"
+  want net.inet.icmp.drop_redirect 1 "$S"
+  want net.inet.ip.redirect 0 "$S (send no ICMP redirects)"
+  want net.inet6.ip6.redirect 0 "$S"
+  want net.inet.ip.sourceroute 0 "$S"
+  want net.inet.ip.accept_sourceroute 0 "$S"
+  want net.inet.tcp.drop_synfin 1 "$S"
+  want net.inet.tcp.syncookies 1 "FreeBSD default"
+  if [[ ${ALLOW_IP_FORWARD,,} == yes ]]; then
+    skip "IP forwarding left alone (ALLOW_IP_FORWARD=yes)"
+  else
+    want net.inet.ip.forwarding 0 "not a router"
+    want net.inet6.ip6.forwarding 0 "not a router"
+    for k in gateway_enable ipv6_gateway_enable; do
+      v=$(rc_get "$k")
+      if yes_value "$v"; then
+        if [[ ${RC_HARDEN,,} == no ]]; then report "rc.conf $k=$v turns forwarding back on at boot"
+        else fix "rc.conf: $k=NO (was $v; this machine is not a router)" rc_set "$k" NO; fi
+      fi
+    done
+  fi
+fi
+
+section "Address space layout randomisation and random PIDs (SYSCTL_EXTRA)"
+if [[ ${SYSCTL_EXTRA,,} == yes && ${SYSCTL_FIX,,} != no ]]; then
+  S="FreeBSD ASLR (14+ default on for 64-bit)"
+  want kern.elf64.aslr.enable 1 "$S"
+  want kern.elf64.aslr.pie_enable 1 "$S"
+  want kern.elf32.aslr.enable 1 "$S"
+  # kern.randompid: writing 1 makes the kernel pick a random modulus, so the running value reads back as that number.
+  want kern.randompid 1 "bsdinstall hardening menu (random PIDs)" '!0'
+  want net.inet.ip.random_id 1 "random IP ids"
+else
+  skip "ASLR/randompid not changed (SYSCTL_EXTRA is not yes)"
+fi
+
+# ---------- loader.conf ----------
+section "Boot loader tunables (/boot/loader.conf; apply at next boot)"
+lwant() { # key value source
+  local k=$1 v=$2 cur; cur=$(loader_get "$k")
+  if [[ $cur == "$v" ]]; then ok "loader: $k=$v"; return; fi
+  if [[ ${LOADER_FIX,,} == no ]]; then report "loader: $k=${cur:-unset} (want $v) [$3]"
+  else fix "loader.conf: $k=\"$v\" (was ${cur:-unset}) [$3]" loader_set "$k" "$v"; fi
+}
+lwant security.bsd.allow_destructive_dtrace 0 "bsdinstall hardening menu"
+[[ $(sysctl -n security.bsd.allow_destructive_dtrace 2>/dev/null) == 1 ]] && report "the running kernel still allows destructive DTrace (a reboot applies the loader setting)"
+ad=$(loader_get autoboot_delay); [[ $ad == -1 || ${ad,,} == no ]] && info "loader: autoboot_delay=$ad (the boot menu waits / is skipped)"
+bd=$(loader_get beastie_disable); [[ -n $bd ]] && info "loader: beastie_disable=$bd"
+for k in kern.securelevel security.bsd.see_other_uids security.bsd.unprivileged_proc_debug; do
+  v=$(loader_get "$k") && [[ -n $v ]] && info "loader.conf also sets $k=$v"
+done
+while IFS= read -r l; do report "loader.conf loads: $l (100-persistence.sh handles KLD_REMOVE modules)"; done < <(
+  grep -hE '^[[:space:]]*[A-Za-z0-9_]+_load[[:space:]]*=[[:space:]]*"?[Yy][Ee][Ss]' /boot/loader.conf /boot/loader.conf.local /boot/loader.conf.d/*.conf 2>/dev/null)
+
+# ---------- rc.conf ----------
+section "rc.conf security switches"
+rwant() { # key value source
+  local k=$1 v=$2 cur; cur=$(rc_get "$k")
+  if [[ ${cur^^} == "${v^^}" ]]; then ok "rc.conf: $k=$cur"; return; fi
+  if [[ ${RC_HARDEN,,} == no ]]; then report "rc.conf: $k=${cur:-unset} (want $v) [$3]"
+  else fix "rc.conf: $k=$v (was ${cur:-unset}) [$3]" rc_set "$k" "$v"; fi
+}
+rwant clear_tmp_enable YES "bsdinstall hardening menu (clean /tmp at boot)"
+rwant icmp_drop_redirect YES "rc.conf(5)"
+rwant icmp_log_redirect YES "rc.conf(5)"
+dd=$(rc_get dumpdev); [[ -n $dd && ${dd^^} != NO ]] && info "rc.conf: dumpdev=$dd (crash dumps can hold passwords; the hardening menu sets dumpdev=NO - change only if the README allows)"
+sl=$(rc_get kern_securelevel_enable); slv=$(rc_get kern_securelevel)
+info "rc.conf: kern_securelevel_enable=${sl:-unset} kern_securelevel=${slv:-unset}; running kern.securelevel=$(sysctl -n kern.securelevel 2>/dev/null)"
+yes_value "$sl" && [[ $slv =~ ^[0-9]+$ ]] && (( slv > 0 )) && report "securelevel $slv is set at boot: schg/sappnd flags, pf rules and some sysctls cannot be changed after boot - set kern_securelevel_enable=NO and reboot if a fix is blocked"
+
+section "Settings in $F that are not in the list above (read them)"
+grep -Ev '^[[:space:]]*(#|$)' "$F" 2>/dev/null | sed 's/^/      /' | tee -a "$CP_LOG"
+cp_done

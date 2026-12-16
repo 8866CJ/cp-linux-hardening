@@ -3,4 +3,5 @@
 # answer keys are AFA/CyberPatriot documents - not redistributed here
 *.pdf
 *.tar.gz
+/freebsd/config.conf
 __pycache__/
