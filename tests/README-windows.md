@@ -49,3 +49,22 @@ job does). The same `-Seed` gives the same sample.
 
 `.github/workflows/tests-windows.yml`: parse every script in Windows PowerShell 5.1 and 7, Pester on both, the real-account tests on a
 Windows Server 2022 runner, and (on demand) the mutation measurement.
+
+## Rerun the mutation measurement, step by step
+
+1. Use a **disposable machine** for `-Tests old` (the older test writes to the registry and `C:\`). The CI job does this for you:
+   GitHub > Actions > `tests-windows` > Run workflow > tick `mutation`, choose `both`. Results are the artifacts `mutation-old` and `mutation-new`
+   (`mut-*.json` and `mut-*.txt`). Locally, `-Tests new` is safe (mocked host).
+2. Locally: `pwsh tests/mutation/Invoke-Mutation.ps1 -Tests new -Sample 120 -Seed 1 -Workers 3 -Out out.json`. It lists the score per toolkit function.
+   `-List` only counts mutants. The tests run in Windows PowerShell 5.1 (the toolkit's shell); Pester 5.7.1 must be installed for it.
+3. "Before" is `-Tests old` (the one test that existed), "after" is `-Tests new`; use the same `-Seed` and `-Sample`.
+
+## How to read a mutation score
+
+A "mutant" is the code with one small deliberate defect (an `if` negated, `==` turned into `!=`, a removal call deleted, a pattern emptied).
+The tests are run against it. **Killed** = a test failed (good: the tests noticed). **Survived** = every test still passed, so the tests would not
+notice that bug. **Invalid/compile error** = the mutant did not build or parse; it is not counted.
+`score = killed / (killed + survived)`. A low score means the tests mostly check that code runs, not that it is right. Scores are comparable only
+with the same seed and sample size (the same mutants are drawn). The tester first runs a **control** (unmutated code must pass) and aborts if it
+does not, so a broken environment cannot pass for a good score. Survivors are listed in the JSON output (`result` = `survived`, with file, line and
+the change): each is either a missing test (add one, rerun with the same seed) or an equivalent change that cannot matter.
