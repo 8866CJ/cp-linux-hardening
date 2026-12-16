@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# freebsd/30-ssh.sh - OpenSSH server settings (base sshd: /etc/ssh/sshd_config; the openssh-portable package:
+# /usr/local/etc/ssh/sshd_config). Never stops sshd. Every edit is checked with "sshd -t -f" before it replaces the
+# real file, then sshd is reloaded with "service sshd reload".
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/common.sh"
+cp_init "SSH" "$@"
+on() { [[ ${!1,,} != no ]]; }
+
+SSHD=/usr/sbin/sshd; CFG=/etc/ssh/sshd_config; RC=sshd
+if [[ -x /usr/local/sbin/sshd && -f /usr/local/etc/ssh/sshd_config ]] && svc_enabled openssh; then
+  SSHD=/usr/local/sbin/sshd; CFG=/usr/local/etc/ssh/sshd_config; RC=openssh
+  info "the openssh-portable package's sshd is the one enabled; editing $CFG"
+fi
+if [[ ! -f $CFG || ! -x $SSHD ]]; then
+  if is_protected_service sshd; then report "sshd is a required service but $SSHD or $CFG is missing"
+  else ok "no OpenSSH server configuration; nothing to do"; fi
+  cp_done; exit 0
+fi
+is_protected_service sshd || report "sshd is present but not in REQUIRED_SERVICES - 50-services.sh will ask whether to disable it; settings are hardened anyway"
+
+effective() { "$SSHD" -T -f "$CFG" 2>/dev/null | awk -v k="${1,,}" '$1==k {print $2; exit}'; }
+file_value() { awk -v k="${1,,}" 'tolower($1)=="match"{exit} tolower($1)==k {print tolower($2); exit}' "$2"; }
+
+apply_setting() { # Key value : edit the main file (validated), then any Include'd drop-in that still overrides it
+  local k=$1 v=$2 tmp d
+  tmp=$(mktemp) || return 1
+  ssh_set_in "$CFG" "$k" "$v" >"$tmp"
+  if ! "$SSHD" -t -f "$tmp"; then rm -f "$tmp"; echo "sshd -t rejected the edited config; $CFG left unchanged"; return 1; fi
+  backup_file "$CFG"; cat "$tmp" >"$CFG"; rm -f "$tmp"
+  for d in "$(dirname "$CFG")"/sshd_config.d/*.conf; do
+    [[ -f $d ]] || continue
+    [[ -n $(file_value "$k" "$d") && $(file_value "$k" "$d") != "${v,,}" ]] || continue
+    backup_file "$d"
+    tmp=$(mktemp); ssh_set_in "$d" "$k" "$v" >"$tmp"; cat "$tmp" >"$d"; rm -f "$tmp"
+    if ! "$SSHD" -t -f "$CFG"; then echo "sshd -t failed after editing $d; restoring it"; cp -p "$CP_BACKUP$d" "$d"; return 1; fi
+  done
+  "$SSHD" -t -f "$CFG"
+}
+
+RELOAD=0
+want() { # Key value source
+  local k=$1 v=$2 src=$3 fv ev
+  fv=$(file_value "$k" "$CFG"); ev=$(effective "$k")
+  if [[ $fv == "${v,,}" && ( -z $ev || $ev == "${v,,}" ) ]]; then ok "$k $v"; return; fi
+  fix "$k $v in $CFG (file: ${fv:-not set}, in effect: ${ev:-unknown}) [$src]" apply_setting "$k" "$v" && is_apply && RELOAD=1
+}
+
+section "Settings"
+if on SSH_HARDEN; then
+  # FreeBSD's sshd already defaults PermitRootLogin to no; a scorer reads the file, so the line is written anyway.
+  want PermitRootLogin no "answer keys; FreeBSD default"
+  want PermitEmptyPasswords no "OpenSSH default"
+else
+  for k in permitrootlogin permitemptypasswords; do info "$k $(effective $k) (SSH_HARDEN=no)"; done
+fi
+if on SSH_EXTRA; then
+  want X11Forwarding no "common hardening; untested for score"
+  want MaxAuthTries 4 "common hardening; untested for score"
+  want PermitUserEnvironment no "OpenSSH default"
+  want HostbasedAuthentication no "OpenSSH default"
+  want IgnoreRhosts yes "OpenSSH default"
+fi
+
+if grep -Eiq '^[[:space:]]*Match[[:space:]]' "$CFG"; then
+  report "$CFG has Match blocks - settings inside them can override the above for some users; read them:"
+  sed -n '/^[[:space:]]*[Mm]atch[[:space:]]/,$p' "$CFG" | sed 's/^/      /' | tee -a "$CP_LOG"
+fi
+
+section "Other values in effect (report only)"
+for k in passwordauthentication kbdinteractiveauthentication pubkeyauthentication usepam port listenaddress allowusers denyusers allowgroups authorizedkeysfile; do
+  v=$(effective "$k"); [[ -n $v ]] && info "$k $v"
+done
+[[ $(effective usepam) == no ]] && report "UsePAM is no - the password policy does not apply to SSH logins"
+ak=$(effective authorizedkeysfile)
+[[ -n $ak && $ak != .ssh/authorized_keys* ]] && report "AuthorizedKeysFile is '$ak' (not the default .ssh/authorized_keys) - a planted key file?"
+for k in /etc/ssh/ssh_host_*_key; do [[ -f $k ]] || continue; m=$(file_mode "$k"); (( 8#$m & 8#077 )) && report "$k is mode $m (80-permissions.sh sets 600)"; done
+
+if (( RELOAD )); then
+  if "$SSHD" -t -f "$CFG" 2>>"$CP_LOG"; then
+    if svc_running "$RC"; then fix "reload sshd so the new settings take effect" service "$RC" reload
+    else info "sshd is not running right now; new settings apply when it starts"; fi
+  else
+    err "sshd -t fails - sshd NOT reloaded. Restore with: cp -Rp $CP_BACKUP$(dirname "$CFG")/. $(dirname "$CFG")/"
+  fi
+fi
+cp_done

@@ -1,0 +1,135 @@
+#!/usr/bin/env bash
+# freebsd/50-services.sh - rc.conf services. Required services are enabled and running, requested packages are
+# installed, syslogd stops listening on the network, sendmail and inetd go off unless required, and other network
+# daemons are offered for disabling (sysrc <rcvar>=NO; service <name> onestop). Which daemons are unneeded is a README
+# decision: only DISABLE_SERVICES are switched off without asking.
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/common.sh"
+cp_init "SERVICES" "$@"
+on() { [[ ${!1,,} != no ]]; }
+
+# Never offered for disabling: the desktop, the scoring engine and base daemons the system needs.
+BASE_KEEP=(devd syslogd cron dbus lightdm hald moused powerd ntpd ntpdate local_unbound bluefire_engine sshd
+           newsyslog cleanvar devmatch pf pflog ipfw zfs dmesg savecore virecover motd utx accounting ldconfig
+           netif routing hostname kldxref vmware_guestd vmware_guest_vmblock vmware_guest_vmhgfs vmware_guest_vmmemctl
+           vboxguest vboxservice qemu_guest_agent seatd webcamd sndiod avahi_daemon)
+is_base_keep() { in_list "$1" "${BASE_KEEP[@]}"; }
+
+start_required() { # name rcvar
+  rc_set "$2" YES || return 1
+  svc_running "$1" || service "$1" start
+}
+disable_svc() { # name
+  local rv; rv=$(svc_rcvar "$1")
+  rc_set "$rv" NO || return 1
+  svc_running "$1" && service "$1" onestop
+  return 0
+}
+
+# ---------- required services ----------
+section "Required services (config: ${REQUIRED_SERVICES[*]:-none listed})"
+(( ${#REQUIRED_SERVICES[@]} )) || report "REQUIRED_SERVICES is empty - if the README lists critical services, add them before applying"
+for s in "${REQUIRED_SERVICES[@]}"; do
+  n=$(svc_key "$s")
+  svc_exists "$n" || { svc_exists "$s" && n=$s; }
+  if ! svc_exists "$n"; then report "required service '$s' has no rc.d script ($n) - install its package (INSTALL_PACKAGES) or check the name"; continue; fi
+  rv=$(svc_rcvar "$n")
+  en=no; svc_enabled "$n" && en=yes
+  run=no; svc_running "$n" && run=yes
+  if [[ $en == yes && $run == yes ]]; then ok "$n is enabled ($rv) and running"
+  elif on REQUIRED_SERVICES_START; then fix "enable and start required service $n ($rv=YES; was enabled=$en running=$run)" start_required "$n" "$rv"
+  else report "required service $n: enabled=$en running=$run"; fi
+done
+
+# ---------- software the README asks for ----------
+section "Packages to install (config: ${INSTALL_PACKAGES[*]:-none})"
+(( ${#INSTALL_PACKAGES[@]} )) && fix_os_sources
+for p in "${INSTALL_PACKAGES[@]}"; do
+  if pkg_installed "$p"; then ok "$p is installed"; continue; fi
+  fix "install $p (pkg install -y)" pkg_install "$p"
+done
+
+# ---------- syslogd ----------
+section "syslogd (no network socket: -ss)"
+cur=$(rc_get syslogd_flags 2>/dev/null)
+if [[ " $cur " == *" -ss "* ]]; then ok "syslogd_flags=\"$cur\""
+elif on SYSLOGD_NO_NETWORK; then
+  new=$(sed -E 's/(^|[[:space:]])-s([[:space:]]|$)/ /g; s/^[[:space:]]+|[[:space:]]+$//g' <<<"$cur"); new="-ss${new:+ $new}"
+  fix "syslogd_flags=\"$new\" (was \"$cur\"): syslogd no longer opens a network socket" rc_set syslogd_flags "$new" &&
+    is_apply && fix "restart syslogd" service syslogd restart
+else report "syslogd_flags is \"$cur\" - syslogd listens on the network"; fi
+grep -Eq '^[^#]*@' /etc/syslog.conf 2>/dev/null && report "/etc/syslog.conf forwards logs to another host: $(grep -E '^[^#]*@' /etc/syslog.conf | tr '\n' ' ')"
+for f in /etc/syslog.d/*.conf /usr/local/etc/syslog.d/*.conf; do [[ -f $f ]] && grep -Eq '^[^#]*@' "$f" && report "$f forwards logs to another host"; done
+
+# ---------- sendmail ----------
+section "sendmail"
+if is_protected_service sendmail; then ok "sendmail is a required service - left alone"
+else
+  for kv in sendmail_enable=NONE sendmail_submit_enable=NO sendmail_outbound_enable=NO sendmail_msp_queue_enable=NO; do
+    k=${kv%%=*}; v=${kv#*=}; cur=$(rc_get "$k" 2>/dev/null)
+    if [[ ${cur^^} == "$v" ]]; then ok "$k=\"$cur\""; continue; fi
+    if on SENDMAIL_DISABLE; then fix "$k=\"$v\" (was \"${cur:-unset}\"; sendmail is not required)" rc_set "$k" "$v"
+    else report "$k is \"$cur\""; fi
+  done
+  if pgrep -x sendmail >/dev/null 2>&1; then
+    if on SENDMAIL_DISABLE; then fix "stop the running sendmail" service sendmail onestop; else report "sendmail is running"; fi
+  fi
+fi
+
+# ---------- inetd ----------
+section "inetd (telnetd, ftpd, tftpd, ... run from /etc/inetd.conf)"
+if [[ -f /etc/inetd.conf ]]; then
+  while IFS= read -r l; do report "/etc/inetd.conf runs: $l"; done < <(grep -Ev '^[[:space:]]*(#|$)' /etc/inetd.conf)
+fi
+inetd_needed=0
+{ is_protected_service inetd || is_protected_service telnetd; } && inetd_needed=1
+is_protected_service ftpd && grep -Ev '^[[:space:]]*(#|$)' /etc/inetd.conf 2>/dev/null | grep -Eq '^ftp[[:space:]]' && inetd_needed=1
+if (( inetd_needed )); then
+  info "inetd is needed by a required service - left on; comment out the inetd.conf lines the README does not need"
+elif yes_value "$(rc_get inetd_enable 2>/dev/null)" || svc_running inetd; then
+  if on INETD_DISABLE; then fix "disable and stop inetd (inetd_enable=NO; it is not required)" disable_svc inetd
+  else report "inetd is enabled - telnet/ftp-style services are reachable"; fi
+else ok "inetd is off"; fi
+
+# ---------- other network daemons ----------
+section "Network services that are not in REQUIRED_SERVICES"
+KNOWN=(ftpd vsftpd proftpd pure-ftpd tftpd rpcbind nfsd mountd statd lockd nfsuserd gssd ypserv ypbind yppasswdd
+       ypxfrd ypupdated bootparamd rwhod rtadvd rarpd snmpd bsnmpd apache24 nginx lighttpd samba_server mysql-server
+       postgresql named dnsmasq dovecot postfix exim redis memcached mongod slapd rsyncd cupsd xrdp xrdp-sesman tor
+       minidlna transmission qbittorrent znc inspircd ircd_hybrid squid hostapd ftp-proxy ppp sdpd hcsecd bthidd
+       iscsictl ctld hastd jail bhyve vboxwebsrv x11vnc vncserver)
+seen=" "
+for s in "${DISABLE_SERVICES[@]}" "${KNOWN[@]}"; do
+  s=$(svc_key "$s")
+  [[ $seen == *" $s "* ]] && continue; seen+="$s "
+  svc_exists "$s" || continue
+  en=no; svc_enabled "$s" && en=yes
+  run=no; svc_running "$s" && run=yes
+  [[ $en == yes || $run == yes ]] || continue
+  if is_protected_service "$s" || is_base_keep "$s"; then
+    in_list "$s" "${DISABLE_SERVICES[@]}" && err "$s is in DISABLE_SERVICES but is required or a base essential - left running"
+    continue
+  fi
+  if in_list "$s" "${DISABLE_SERVICES[@]}"; then
+    fix "disable and stop $s (listed in DISABLE_SERVICES)" disable_svc "$s"
+  elif ! is_apply; then
+    report "$s is enabled=$en running=$run and not required. If the README does not need it, add it to DISABLE_SERVICES (or answer yes in --apply)"
+  elif confirm "Disable and stop $s? (README does not list it as required)"; then
+    fix "disable and stop $s" disable_svc "$s"
+  fi
+done
+
+section "Every enabled rc.d service (read this list)"
+service -e 2>/dev/null | while read -r p; do
+  n=$(basename "$p")
+  is_base_keep "$n" && continue
+  case $p in /etc/rc.d/*) ;; *) is_protected_service "$n" || is_pkg_file "$p" || report "enabled rc.d script from no package: $p" ;; esac
+  info "enabled: $p"
+done
+for f in /etc/rc.conf.d/* /usr/local/etc/rc.conf.d/*; do
+  [[ -f $f ]] && report "$f sets rc variables outside rc.conf: $(grep -Ev '^[[:space:]]*(#|$)' "$f" | tr '\n' ' ')"
+done
+
+section "Everything listening on the network (sockstat -46l)"
+sockstat -46l 2>/dev/null | sed 's/^/      /' | tee -a "$CP_LOG"
+info "for each line ask: does the README need this? nc/socat/shell listeners are handled by 100-persistence.sh"
+cp_done

@@ -1,0 +1,90 @@
+#!/usr/bin/env bash
+# freebsd/tests/test-modules-a.sh - offline tests of the parsing helpers used by modules 10-50
+# (freebsd/lib/pam.sh, freebsd/lib/pf.sh, the doas.conf editor in 10-users.sh). Usage: bash freebsd/tests/test-modules-a.sh
+set -u
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+CP_STATE_DIR=$(mktemp -d); export CP_STATE_DIR
+trap 'rm -rf "$CP_STATE_DIR"' EXIT
+. "$HERE/../lib/common.sh"
+. "$HERE/../lib/pam.sh"
+. "$HERE/../lib/pf.sh"
+T=$CP_STATE_DIR
+PASS=0; FAIL=0
+eq() { if [[ $2 == "$3" ]]; then PASS=$((PASS+1)); else FAIL=$((FAIL+1)); printf 'FAIL %s\n  expected: %q\n  actual:   %q\n' "$1" "$2" "$3"; fi; }
+
+# ---------- pam_passwdqc ----------
+cat >"$T/passwd" <<'EOF'
+#
+# PAM configuration for the "passwd" service
+#
+
+# passwd(1) does not use the auth, account or session services.
+
+# password
+#password	requisite	pam_passwdqc.so		enforce=users
+password	required	pam_unix.so		no_warn try_first_pass nullok
+EOF
+want=$(passwdqc_line 12 yes)
+eq "passwdqc_line" $'password\trequisite\tpam_passwdqc.so\tmin=disabled,disabled,disabled,12,12 similar=deny retry=3 enforce=everyone' "$want"
+passwdqc_stream "$T/passwd" "$want" >"$T/p1"
+eq "passwdqc replaces commented" "$want" "$(sed -n 8p "$T/p1")"
+eq "passwdqc same length" "$(wc -l <"$T/passwd")" "$(wc -l <"$T/p1")"
+eq "passwdqc current" "password requisite pam_passwdqc.so min=disabled,disabled,disabled,12,12 similar=deny retry=3 enforce=everyone" "$(passwdqc_current "$T/p1")"
+pam_sane "$T/p1"; eq "pam_sane after edit" 0 $?
+grep -v passwdqc "$T/passwd" >"$T/p2"; passwdqc_stream "$T/p2" "$want" >"$T/p3"
+eq "passwdqc inserted before pam_unix" "$want" "$(grep -B1 pam_unix "$T/p3" | head -1)"
+printf 'password requisite pam_passwdqc.so enforce=users\npassword requisite pam_passwdqc.so min=1\npassword required pam_unix.so\n' >"$T/p4"
+eq "passwdqc dedups active" 1 "$(passwdqc_stream "$T/p4" "$want" | grep -c passwdqc)"
+sed -E "$NULLOK_SED" "$T/passwd" >"$T/p5"
+eq "nullok removed" $'password\trequired\tpam_unix.so\t\tno_warn try_first_pass' "$(grep '^password' "$T/p5")"
+printf 'auth\trequired\tpam_unix.so\tno_warn try_first_pass nullok\n' | sed -E "$NULLOK_SED" >"$T/p6"
+eq "nullok at end" $'auth\trequired\tpam_unix.so\tno_warn try_first_pass' "$(cat "$T/p6")"
+
+# ---------- login.conf ----------
+printf 'default:\\\n\t:passwd_format=sha512:\\\n\t:umask=022:\n\nstandard|Standard class:\\\n\t:tc=default:\nxuser:\\\n\t:tc=default:\n' >"$T/lc"
+eq "logincap_classes" $'default\nstandard\nxuser' "$(logincap_classes "$T/lc")"
+eq "logincap_days d" 90 "$(logincap_days 90d)"; eq "logincap_days w" 14 "$(logincap_days 2w)"
+eq "logincap_days s" 1 "$(logincap_days 86400)"; eq "logincap_days bad" "" "$(logincap_days 3h)"
+
+# ---------- pf ----------
+pf_conf_text "22 80 443" "53" >"$T/pf.conf"
+eq "pf macro" 'tcp_in = "{ 22, 80, 443 }"' "$(grep '^tcp_in' "$T/pf.conf")"
+an=$(pf_inbound "$T/pf.conf")
+eq "pf_inbound own ruleset" $'BLOCK\nPORT 22\nPORT 443\nPORT 53\nPORT 80' "$an"
+pf_conf_text "" "" >"$T/pf2.conf"
+eq "pf no ports: no tcp pass" 0 "$(grep -c 'tcp_in' "$T/pf2.conf")"
+cat >"$T/pf3.conf" <<'EOF'
+ext_if = "em0"
+svc = "{ ssh, telnet }"
+set skip on lo0
+pass in on $ext_if proto tcp to port $svc   # planted
+pass in quick on em0 proto tcp from any to any port = 4444
+pass out all keep state
+EOF
+eq "pf_inbound planted" $'PORT 4444\nPORT ssh\nPORT telnet' "$(pf_inbound "$T/pf3.conf")"
+printf 'pass all\n' >"$T/pf4.conf"; eq "pf_inbound pass all" ANY "$(pf_inbound "$T/pf4.conf")"
+eq "port_number name" 23 "$(port_number telnet)"; eq "port_number num" 4444 "$(port_number 4444)"
+SSH_PORTS="22 2222"; eq "svc_ports ssh" $'22/tcp\n2222/tcp' "$(svc_ports ssh)"; unset SSH_PORTS
+eq "svc_ports samba" $'139/tcp\n445/tcp\n137/udp\n138/udp' "$(svc_ports samba)"
+
+# ---------- doas editor (function body taken from 10-users.sh) ----------
+eval "$(sed -n '/^doas_edit_stream() {/,/^}/p' "$HERE/../10-users.sh")"
+cat >"$T/doas.conf" <<'EOF'
+# doas
+permit nopass :wheel
+permit keepenv persist wren as root
+permit nopass ferris
+permit :staff
+deny dagny
+permit setenv { PATH=/bin } corin cmd /sbin/reboot
+EOF
+out=$(doas_edit_stream "$T/doas.conf" "wren corin")
+eq "doas :wheel nopass dropped" "permit :wheel" "$(sed -n 2p <<<"$out")"
+eq "doas admin keepenv dropped" "permit persist wren as root" "$(sed -n 3p <<<"$out")"
+eq "doas non-admin commented" "# disabled by cp scripts: permit nopass ferris" "$(sed -n 4p <<<"$out")"
+eq "doas other group commented" "# disabled by cp scripts: permit :staff" "$(sed -n 5p <<<"$out")"
+eq "doas deny kept" "deny dagny" "$(sed -n 6p <<<"$out")"
+eq "doas setenv kept" "permit setenv { PATH=/bin } corin cmd /sbin/reboot" "$(sed -n 7p <<<"$out")"
+
+printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
+(( FAIL == 0 ))
