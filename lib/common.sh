@@ -38,7 +38,7 @@ ENABLE_LOCKOUT="ask"
 SYSCTL_EXTRA="yes"; ALLOW_IP_FORWARD="no"; SYSCTL_PER_INTERFACE="yes"; PASS_CLASSES="yes"
 FTP_MODE=""; FTP_ROOT="/srv/ftp"; FTP_ANON_ROOT="/var/ftp"
 APACHE_HARDEN="yes"; POSTFIX_MYNETWORKS=""; PURGE_GAMES_SECTION="yes"; DM_HARDEN="yes"; ADMIN_ONLY_GROUPS=(adm lpadmin)
-CHROMIUM_PROFILE_HARDEN="yes"; CHROMIUM_CLOSE="yes"; SUDOERS_FIX="yes"
+CHROMIUM_PROFILE_HARDEN="yes"; CHROMIUM_CLOSE="yes"; SUDOERS_FIX="yes"; SUID_FIX="yes"; PERSIST_UNIT_FIX="yes"
 REMOVE_FILES=()
 
 # ---------- logging ----------
@@ -335,8 +335,18 @@ deb http://deb.debian.org/debian $code-updates main contrib non-free non-free-fi
 deb http://security.debian.org/debian-security $code-security main contrib non-free non-free-firmware
 EOF
 }
+debian_security_add() {
+  local code; code=$(. /etc/os-release; echo "${VERSION_CODENAME:-bookworm}")
+  backup_file "$DEB_SRC"
+  echo "deb http://security.debian.org/debian-security $code-security main contrib non-free non-free-firmware" >>"$DEB_SRC"
+}
 fix_debian_sources() {
   [[ $OS_ID == debian && -f $DEB_SRC ]] || return 0
+  # The security source alone can be missing while the main mirror is fine.
+  if grep -rqsE '^[[:space:]]*deb[[:space:]].*deb\.debian\.org|^URIs:.*deb\.debian\.org' "$DEB_SRC" /etc/apt/sources.list.d/ &&
+     ! grep -rqsE '^[[:space:]]*deb[[:space:]].*(security\.debian\.org|debian-security)|^URIs:.*(security\.debian\.org|debian-security)' "$DEB_SRC" /etc/apt/sources.list.d/; then
+    fix "add the Debian security source to $DEB_SRC (no security updates are configured)" debian_security_add
+  fi
   grep -rqsE '^[[:space:]]*deb[[:space:]].*(deb\.debian\.org|security\.debian\.org)|^URIs:.*(deb\.debian\.org|security\.debian\.org)' "$DEB_SRC" /etc/apt/sources.list.d/ && return 0
   grep -E '^[[:space:]]*deb' "$DEB_SRC" | sed 's/^/      current: /'
   fix "replace the frozen/missing package sources in $DEB_SRC with the standard Debian main, updates and security sources [Debian documentation; untested for score]" debian_sources_repair

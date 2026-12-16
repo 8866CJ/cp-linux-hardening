@@ -12,6 +12,11 @@ for a in "$@"; do [[ $a == --deep ]] && DEEP=1 || args+=("$a"); done
 CP_LOG=/root/cp-recon-$(date +%Y%m%d-%H%M%S).txt
 cp_init "RECON" --audit "${args[@]}"
 MODE=audit   # never apply, whatever was passed
+# Run before the config is written (config.conf still the example): the example's names would make every account look
+# unauthorized, so the user lists are ignored until a real config exists.
+if [[ -f ${CP_CONFIG:-} && -f $(dirname "$0")/config.conf.example ]] && cmp -s "$CP_CONFIG" "$(dirname "$0")/config.conf.example"; then
+  AUTHORIZED_ADMINS=(); AUTHORIZED_USERS=(); info "config.conf is still the example: accounts are listed, not judged against a README"
+fi
 
 TMPD=$(mktemp -d /root/.cp-recon.XXXXXX); trap 'rm -rf "$TMPD"' EXIT   # under /root: fs.protected_regular breaks /tmp
 # Findings go to a file (many checks run inside pipelines, i.e. subshells). Priority: 1 likely scored or dangerous,
@@ -315,11 +320,17 @@ done
 section "R16 Shell start-up files and MOTD scripts"
 for f in /etc/profile /etc/bash.bashrc /etc/environment /etc/profile.d/* /root/.bashrc /root/.profile /home/*/.bashrc /home/*/.profile /home/*/.bash_profile /home/*/.bash_logout /home/*/.zshrc; do
   [[ -f $f ]] || continue
-  grep -nE "$SUSP|alias (sudo|ls|cd|su)=|PROMPT_COMMAND|trap .* DEBUG" "$f" | while IFS= read -r l; do flag 1 "$f: $l"; done
+  grep -nE "$SUSP|alias (sudo|cd|su|ls)=|PROMPT_COMMAND=|trap .* DEBUG" "$f" | grep -vE "^[0-9]+:[[:space:]]*#|alias ls='ls --color=auto'|^[0-9]+:[[:space:]]*if \[\[ .*PROMPT_COMMAND" | while IFS= read -r l; do flag 1 "$f: $l"; done
   [[ $f == /etc/profile.d/* ]] && ! is_pkg_file "$f" && flag 2 "profile.d script from no package: $f"
 done
 for f in /etc/update-motd.d/*; do [[ -f $f ]] && ! is_pkg_file "$f" && flag 1 "MOTD script from no package (runs as root at login): $f"; done
-for f in /etc/pam.d/*; do grep -nE '^[^#]*pam_exec\.so|^[^#]*pam_permit\.so' "$f" 2>/dev/null | while IFS= read -r l; do flag 1 "$f: $l"; done; done
+# pam_exec anywhere; pam_permit only where it would let an auth through (stock files use it as a no-op filler).
+for f in /etc/pam.d/*; do
+  grep -nE '^[^#]*pam_exec\.so' "$f" 2>/dev/null | while IFS= read -r l; do flag 1 "$f: $l"; done
+  case $(basename "$f") in common-auth|sudo|su|login|sshd|passwd|common-password|lightdm|gdm-password)
+    grep -nE '^[[:space:]]*auth[[:space:]]+sufficient[[:space:]]+pam_permit\.so' "$f" 2>/dev/null | while IFS= read -r l; do flag 1 "$f: $l"; done ;;
+  esac
+done
 for f in /etc/rc.local /etc/init.d/*; do [[ -f $f ]] && ! is_pkg_file "$f" && flag 2 "init script from no package: $f"; done
 find /home /root -maxdepth 4 -path '*/.config/autostart/*.desktop' 2>/dev/null | while read -r f; do flag 2 "autostart entry: $f: $(grep -m1 '^Exec' "$f")"; done
 

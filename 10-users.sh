@@ -217,6 +217,11 @@ done </etc/passwd
 # removal scored on a State-round Mint image. Option SUDOERS_FIX.
 CP_CAT="SUDOERS"
 section "Sudoers"
+sudoers_comment() { # file line: comment out that exact active line
+  local f=$1 l=$2 t; t=$(mktemp /root/.cp-sudoers.XXXXXX) || return 1
+  awk -v l="$l" '$0 == l && !d { print "# disabled by cp scripts: " $0; d=1; next } {print}' "$f" >"$t"
+  if visudo -cqf "$t"; then backup_file "$f"; cat "$t" >"$f"; rm -f "$t"; else echo "visudo rejects the edited $f; left unchanged"; rm -f "$t"; return 1; fi
+}
 sudoers_strip() { # file: drop NOPASSWD: and !authenticate from active lines
   local f=$1 t; t=$(mktemp /root/.cp-sudoers.XXXXXX) || return 1
   sed -E '/^[[:space:]]*#/! { s/NOPASSWD:[[:space:]]*//g; s/(,[[:space:]]*)?!authenticate//g; s/Defaults[[:space:]]*$//; }' "$f" >"$t"
@@ -227,6 +232,14 @@ for f in /etc/sudoers /etc/sudoers.d/*; do
   [[ -f $f ]] || continue
   [[ $(basename "$f") == README ]] && continue
   while IFS= read -r line; do
+    # A rule for one user who is not an authorized administrator goes first, whatever else it says: it gives admin
+    # rights outside the sudo group (taking NOPASSWD out alone would leave them).
+    who=${line%%[[:space:]]*}
+    if [[ ${SUDOERS_FIX,,} != no ]] && (( USER_CHANGES_OK )) && [[ $who != %* && $who != Defaults* && $who != *_Alias && $who != root && $who != @* && $who != '#'* ]] &&
+       id "$who" >/dev/null 2>&1 && ! in_list "$who" "${AUTHORIZED_ADMINS[@]}" && ! is_self "$who" && ! is_pkg_file "$f"; then
+      fix "$f: comment out the rule for non-administrator $who: $line" sudoers_comment "$f" "$line"
+      continue
+    fi
     case $line in
       *NOPASSWD*|*'!authenticate'*)
         if [[ $f == /etc/sudoers.d/* && ! $line =~ NOPASSWD:[[:space:]]*ALL ]] && is_pkg_file "$f"; then
@@ -236,7 +249,10 @@ for f in /etc/sudoers /etc/sudoers.d/*; do
         else report "$f: no-password rule: $line"; fi ;;
       *'!env_reset'*|*visiblepw*|*timestamp_timeout=-1*|*'!requiretty'*) report "$f: weakened default: $line" ;;
       Defaults*|root*|%sudo*|%admin*|@include*|'#include'*) ;;
-      *) report "$f: extra rule (who is this for?): $line" ;;
+      *)
+        # A rule for one user or a group other than sudo/admin. When the user lists are known, a rule for someone who
+        # is not an authorized administrator is commented out (it gives admin rights outside the sudo group).
+        report "$f: extra rule (who is this for?): $line" ;;
     esac
   done < <(grep -Ev '^[[:space:]]*(#($|[^i])|$)' "$f")
 done
