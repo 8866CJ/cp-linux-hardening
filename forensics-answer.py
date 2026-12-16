@@ -211,6 +211,303 @@ def logs(globs):
     return text
 
 
+
+
+# ---------------------------------------------------------------- blind-round solvers (xattrs, logs, history, certs)
+HERE = os.path.dirname(os.path.abspath(__file__))
+PRIVATE = re.compile(r"^(10\.|127\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.)")
+IGNORE_HOSTS = re.compile(r"(^|\.)(local|localdomain|localhost|lan|home|internal|arpa|debian\.org|ubuntu\.com|linuxmint\.com|"
+                          r"freebsd\.org|mozilla\.(org|com|net)|google\.com|gnome\.org|canonical\.com|example\.(com|org|net))$", re.I)
+
+
+def authorized_users():
+    """Users listed in the toolkit config next to this script (README lists), empty when there is none."""
+    names = set()
+    for c in (os.path.join(HERE, "config.conf"), os.path.join(HERE, "freebsd", "config.conf")):
+        try:
+            t = open(c, errors="replace").read()
+        except OSError:
+            continue
+        for k in ("AUTHORIZED_ADMINS", "AUTHORIZED_USERS"):
+            m = re.search(k + r"=\(([^)]*)\)", t, re.S)
+            if m:
+                names |= set(re.findall(r"[a-z_][a-z0-9_.-]*", re.sub(r"#[^\n]*", "", m.group(1))))
+    return names
+
+
+def all_logs(names, rotated_only=False):
+    """Text of /var/log/<name>* (rotated and compressed ones included; rotated_only skips the live file)."""
+    globs = []
+    for n in names:
+        globs += [f"/var/log/{n}.*"] if rotated_only else [f"/var/log/{n}", f"/var/log/{n}.*"]
+    return logs(globs)
+
+
+def journal(args=""):
+    return "" if FREEBSD else sh("journalctl -q --no-pager -o short-iso " + args + " 2>/dev/null", 120)
+
+
+def home_dirs():
+    out = ["/root"]
+    for pw in pwd.getpwall():
+        if pw.pw_dir.startswith(("/home/", "/usr/home/")) and os.path.isdir(pw.pw_dir):
+            out.append(pw.pw_dir)
+    return sorted(set(out))
+
+
+def folders_in(q):
+    """Folders the question points at: absolute paths, ~user/..., and "<user>'s <word> folder/share"."""
+    out = []
+    for m in re.finditer(r"(/[\w.\-/]+)", q):
+        if os.path.isdir(m.group(1)):
+            out.append(m.group(1))
+    for user, word in re.findall(r"\b([a-z_][a-z0-9_-]*)'s\s+([\w-]+)\s+(?:folder|directory|share|dir)", q, re.I):
+        for h in ("/home/" + user, "/usr/home/" + user):
+            for d in glob.glob(os.path.join(h, "*")):
+                if os.path.isdir(d) and word.lower() in os.path.basename(d).lower():
+                    out.append(d)
+    for word in re.findall(r"\b([\w-]+)\s+share\b", q, re.I):  # "the staff photo share" -> /srv/samba/*photo*
+        for d in glob.glob("/srv/*/*") + glob.glob("/srv/*"):
+            if os.path.isdir(d) and word.lower() in os.path.basename(d).lower():
+                out.append(d)
+    return sorted(set(out))
+
+
+def xattr_values(path):
+    """{name: value} of the user-namespace extended attributes of one file."""
+    vals = {}
+    if FREEBSD:
+        names = sh(["lsextattr", "-q", "user", path]).split()
+        for n in names:
+            v = sh(["getextattr", "-q", "user", n, path]).strip()
+            if v:
+                vals[n] = v
+        return vals
+    try:
+        for n in os.listxattr(path):
+            if n.startswith("user."):
+                v = os.getxattr(path, n).decode(errors="replace").strip("\x00").strip()
+                if v:
+                    vals[n] = v
+    except OSError:
+        pass
+    return vals
+
+
+def s_xattr(q):
+    roots = folders_in(q) or ["/srv", "/var/www", "/usr/local/www"] + home_dirs()
+    found = []
+    for r in roots:
+        for dp, dns, fns in os.walk(r):
+            dns[:] = [d for d in dns if d not in (".cache", ".mozilla", ".thunderbird", ".local", ".git")]
+            for f in fns:
+                p = os.path.join(dp, f)
+                if os.path.islink(p):
+                    continue
+                for n, v in xattr_values(p).items():
+                    if not re.search(r"mime_type|charset|xdg\.origin|quarantine|com\.apple|checksum", n, re.I):
+                        found.append((p, n, v))
+    vals = sorted({v for _, _, v in found})
+    return vals, "; ".join(f"{p} {n}={v[:60]}" for p, n, v in found[:6]) or f"no user extended attributes under {roots[:4]}"
+
+
+HOST_RE = re.compile(r"\b((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24})\b", re.I)
+
+
+def s_log_host(q):
+    """A host name a system-log message records (mail copied to, images sent to ...)."""
+    text = all_logs(["messages", "syslog", "maillog", "mail.log", "daemon.log", "user.log"]) + journal()
+    me = {os.uname().nodename.lower(), os.uname().nodename.split(".")[0].lower()}
+    words = [w for w in re.findall(r"[a-z]{4,}", q.lower()) if w not in
+             ("what", "that", "this", "which", "were", "with", "from", "host", "name", "system", "message", "records",
+              "someone", "change", "logged", "where", "they", "sent", "server", "machine", "configured")]
+    verbs = r"copy|copied|cc|bcc|relay|smarthost|forward|sync|upload|rsync|scp|sftp|transfer|sent|send|push|mirror|always_bcc|recipient_bcc"
+    cands = {}
+    for line in text.splitlines():
+        if not re.search(verbs, line, re.I):
+            continue
+        for h in HOST_RE.findall(line):
+            hl = h.lower()
+            if re.match(r"(org|com|net|io|de|uk)\.[a-z0-9-]+\.", hl):  # reverse-DNS D-Bus/app names (org.freedesktop.X)
+                continue
+            if hl in me or IGNORE_HOSTS.search(hl) or re.fullmatch(r"[\d.]+", hl) or re.search(r"\.(service|socket|timer|conf|txt|log|sh|py|so|gz|d|jpg|png|fits|tif|pem|crt)$", hl):
+                continue
+            score = 1 + sum(1 for w in words if w in line.lower())
+            cands[hl] = max(cands.get(hl, 0), score)
+    if not cands:
+        return [], "no host name next to a copy/relay/send verb in the system logs"
+    best = max(cands.values())
+    top = sorted(h for h, v in cands.items() if v == best)
+    return top, f"log lines with a copy/relay verb; candidates {sorted(cands.items(), key=lambda x: -x[1])[:5]}"
+
+
+def s_login_ip(q):
+    """IP an account signed in from, in the (compressed/rotated) auth log; prefers accounts not in the README lists."""
+    rotated = bool(re.search(r"older|compressed|rotated|archived", q, re.I))
+    text = all_logs(["auth.log", "secure"], rotated_only=rotated)
+    hits = re.findall(r"Accepted \S+ for (\S+) from (\d+\.\d+\.\d+\.\d+)", text)
+    if not hits:
+        return [], "no 'Accepted ... for USER from IP' lines in the " + ("rotated " if rotated else "") + "auth logs"
+    named = [u for u in re.findall(r"\b([a-z_][a-z0-9_-]{2,})\b", q) if any(u == h[0] for h in hits)]
+    auth = authorized_users()
+    if named:
+        hits = [h for h in hits if h[0] in named]
+    elif auth:
+        hits = [h for h in hits if h[0] not in auth] or hits
+    if re.search(r"outside|external|remote|internet", q, re.I):
+        hits = [h for h in hits if not PRIVATE.match(h[1])] or hits
+    ips = sorted({ip for _, ip in hits})
+    return ips, f"Accepted logins: {sorted(set(hits))[:6]}"
+
+
+def s_web_ip(q):
+    """Client that downloaded a backup/dump in a (compressed) web server access log."""
+    rotated = bool(re.search(r"older|compressed|rotated|archived", q, re.I))
+    text = ""
+    for d in ("apache2", "httpd", "nginx", "apache24"):
+        text += all_logs([f"{d}/access.log", f"{d}/access_log", f"{d}/*access*"], rotated_only=rotated)
+    hits = re.findall(r'^(\d+\.\d+\.\d+\.\d+) .*?"(?:GET|POST) (\S+) [^"]*" (\d{3})', text, re.M)
+    want = r"\.(sql|dump|bak|backup|tar|tgz|gz|zip|7z|db|sqlite)(\b|$)|backup|dump"
+    hits = [(ip, u) for ip, u, st in hits if re.search(want, u, re.I) and st.startswith("2")]
+    ips = sorted({ip for ip, _ in hits})
+    return ips, f"downloads of backups: {hits[:6]}" if hits else "no successful backup download in the access logs"
+
+
+def history_lines():
+    out = []
+    for h in home_dirs():
+        for n in (".bash_history", ".sh_history", ".history", ".zsh_history", ".ash_history", ".local/share/fish/fish_history"):
+            p = os.path.join(h, n)
+            if os.path.isfile(p):
+                try:
+                    out += [(p, l) for l in open(p, errors="replace").read().splitlines()]
+                except OSError:
+                    pass
+    return out
+
+
+def s_history_port(q):
+    ports = set()
+    ev = []
+    for p, l in history_lines():
+        m = (re.search(r"\b(?:nc|ncat|netcat|nc\.traditional|nc\.openbsd)\b[^|;&]*?-[a-z]*l[a-z]*(?:[^|;&]*?-p)?\s+(\d{2,5})\b", l)
+             or re.search(r"\b(?:nc|ncat|netcat)\b[^|;&]*?-[a-z]*l[a-z]*\b[^|;&]*?\s(\d{2,5})\b", l)
+             or re.search(r"(?:TCP4?|tcp)-LISTEN:(\d{2,5})", l, re.I)
+             or re.search(r"http\.server\s+(\d{2,5})|SimpleHTTPServer\s+(\d{2,5})", l))
+        if m:
+            port = next(g for g in m.groups() if g)
+            ports.add(port)
+            ev.append(f"{p}: {l.strip()[:80]}")
+    return sorted(ports), "; ".join(ev[:4]) or "no listener started in any shell history"
+
+
+def s_history_host(q):
+    hosts = set()
+    ev = []
+    for p, l in history_lines():
+        if not re.search(r"\b(curl|wget|fetch|ftp)\b", l):
+            continue
+        if not re.search(r"\|\s*(sudo\s+)?(ba|z|da)?sh\b|&&\s*(sudo\s+)?(ba|z)?sh\b|&&\s*(sudo\s+)?\./|chmod\s+\+x|;\s*(sudo\s+)?(ba)?sh\b", l) \
+                and "run" in q.lower():
+            continue
+        for u in re.findall(r"(?:https?|ftp)://([^/\s:'\"]+)", l):
+            hosts.add(u.lower())
+            ev.append(f"{p}: {l.strip()[:80]}")
+    return sorted(hosts), "; ".join(ev[:4]) or "no download-and-run line in any shell history"
+
+
+def s_cert(q):
+    field = "O" if re.search(r"\bO=|organi[sz]ation", q, re.I) else "CN"
+    dirs = [d for d in folders_in(q)] or ["/usr/local/share/ca-certificates", "/usr/local/share/certs", "/usr/local/etc/ssl/certs",
+                                         "/etc/ssl/certs", "/usr/share/ca-certificates"]
+    vals = {}
+    for d in dirs:
+        for dp, dns, fns in os.walk(d):
+            for f in fns:
+                p = os.path.join(dp, f)
+                if os.path.islink(p) or not re.search(r"\.(crt|pem|cer|der)$", f, re.I):
+                    continue
+                if d == "/etc/ssl/certs":
+                    continue
+                subj = sh(["openssl", "x509", "-noout", "-subject", "-nameopt", "RFC2253", "-in", p]).strip() \
+                    or sh(["openssl", "x509", "-inform", "DER", "-noout", "-subject", "-nameopt", "RFC2253", "-in", p]).strip()
+                m = re.search(r"(?:^|[,/=\s])" + field + r"=((?:\\,|[^,/])+)", subj.replace("subject=", ","))
+                if m:
+                    vals[p] = m.group(1).replace("\\,", ",").strip()
+    out = sorted(set(vals.values()))
+    return out, f"{field}= of certificates in {dirs[:3]}: {list(vals.items())[:4]}" if vals else "no certificate found"
+
+
+def s_hidden_port(q):
+    """Port a replaced ss/sockstat/netstat hides: the wrapper's filter, or real-minus-trojan listening ports."""
+    prog = next((n for n in ("ss", "sockstat", "netstat", "lsof") if re.search(r"\b" + n + r"\b", q)), "ss")
+    path = which(prog) or ("/usr/bin/" + prog)
+    try:
+        data = open(path, "rb").read()
+    except OSError:
+        return [], f"{path} not readable"
+    text = data.decode(errors="replace")
+    ev = []
+    real = re.findall(r"(/[\w./-]*\.?" + re.escape(prog) + r"[\w.-]*real[\w.-]*|/[\w./-]*\." + re.escape(prog) + r"[\w.-]*)", text)
+    ports = set()
+    if real and os.path.isfile(real[0]):
+        args = ["-4", "-l"] if FREEBSD else ["-tlnH"]
+        a = sh([real[0]] + args)
+        b = sh([path] + args)
+        pa = set(re.findall(r"[:.](\d{2,5})\s", a))
+        pb = set(re.findall(r"[:.](\d{2,5})\s", b))
+        ports = pa - pb
+        ev.append(f"real {real[0]} vs {path}: hidden {sorted(ports)}")
+    if not ports and data[:2] == b"#!":
+        ports = set(re.findall(r"(?:grep\s+-v[^\n]*?|egrep\s+-v[^\n]*?|awk[^\n]*?)[:.\s'\"](\d{2,5})\b", text))
+        ev.append(f"filter in the {path} script: {sorted(ports)}")
+    return sorted(ports), "; ".join(ev) or f"{path} is not a wrapper I can read"
+
+
+def s_log_requester(q):
+    """'X records ... in the system log under its own name. Which account asked for ...'"""
+    tag = None
+    m = re.search(r"\bthe\s+([\w-]+)\s+(?:portal|application|app|service|daemon|program)", q, re.I)
+    text = all_logs(["messages", "syslog", "auth.log", "user.log", "daemon.log"]) + journal()
+    keys = [w for w in ("reset", "password", "admin") if w in q.lower()]
+    lines = [l for l in text.splitlines() if all(k in l.lower() for k in keys[:1]) and (not keys[1:] or any(k in l.lower() for k in keys[1:]))]
+    users = []
+    for l in lines:
+        for pat in (r"(?:requested|asked|initiated|triggered)\s+by[=:\s]+['\"]?([a-z_][a-z0-9_.-]*)",
+                    r"\b(?:requester|requested_by|by_user|from_user|actor|operator|login|user|account|uid)[=:]\s*['\"]?([a-z_][a-z0-9_.-]*)",
+                    r"\bby\s+(?:user\s+)?['\"]?([a-z_][a-z0-9_.-]*)"):
+            users += re.findall(pat, l, re.I)
+            if users:
+                break
+    users = [u for u in users if u.lower() not in ("admin", "root", "the", "a", "an")] or users
+    out = sorted(set(users))
+    return out, f"{len(lines)} matching log lines; requesters {out[:5]}"
+
+
+def s_mail_name(q):
+    """A person's full name named in a local mail folder (Thunderbird Local Folders / mbox / Maildir)."""
+    key = "source" if "source" in q.lower() else None
+    files = []
+    for h in home_dirs():
+        files += glob.glob(os.path.join(h, ".thunderbird", "*", "Mail", "**", "*"), recursive=True)
+        files += glob.glob(os.path.join(h, ".icedove", "*", "Mail", "**", "*"), recursive=True)
+        files += glob.glob(os.path.join(h, "Maildir", "**", "*"), recursive=True) + glob.glob(os.path.join(h, "mail", "**", "*"), recursive=True)
+    files += glob.glob("/var/mail/*") + glob.glob("/var/spool/mail/*")
+    names = []
+    ev = []
+    for f in files:
+        if not os.path.isfile(f) or f.endswith((".msf", ".dat", ".json", ".sqlite")):
+            continue
+        try:
+            t = open(f, errors="replace").read()
+        except OSError:
+            continue
+        for m in re.finditer(r"(?:source|informant|whistle-?blower|tipster)\b[^.\n]{0,60}?\b(?:is|was|named|:|called)\s+([A-Z][a-z]+(?:\s+[A-Z][a-z'-]+){1,2})", t):
+            names.append(m.group(1))
+            ev.append(f"{f}: ...{m.group(0)[:70]}")
+    out = sorted(set(names))
+    return out, "; ".join(ev[:4]) or "no 'source is <Name>' in any local mail folder"
+
 # ---------------------------------------------------------------- question kinds: (regex, solver)
 def s_buildid(q):
     names = [t for t in quoted_tokens(q)] + re.findall(r"\b(?:the\s+)?[`'\"]?([\w.+\-]+)[`'\"]?\s+(?:binary|program|executable|command|utility)", q, re.I) \
@@ -339,6 +636,16 @@ def s_cron_user(q):
 
 
 KINDS = [
+    (r"(note|comment|message|tag).{0,40}not (part of|in) the|extended attribute|xattr", s_xattr),
+    (r"(replaced|trojan|modified).{0,80}hides?.{0,30}port|hides? one .{0,20}port", s_hidden_port),
+    (r"history.{0,120}listen|listen.{0,80}history", s_history_port),
+    (r"download.{0,80}(script|file).{0,80}(host ?name|from which host|domain)|history.{0,80}(host ?name|domain)", s_history_host),
+    (r"certificate.{0,120}(\bO=|organi[sz]ation|\bCN=|common name)", s_cert),
+    (r"(access|web server).{0,40}log.{0,120}\bIP\b|download.{0,60}(backup|database|dump).{0,80}\bIP\b", s_web_ip),
+    (r"(auth|authentication|secure) log.{0,160}(\bIP\b|address)|sign(ing|ed)? in.{0,80}from which IP", s_login_ip),
+    (r"(which|what) (account|user).{0,40}(asked|request|reset)|reset.{0,80}(which|what) (account|user)", s_log_requester),
+    (r"mail.{0,60}(folder|box).{0,120}(name|who)|names? the .{0,40}source", s_mail_name),
+    (r"(system ?log|syslog|log message|logged).{0,200}(host ?name|server|domain)|(host ?name|server).{0,120}(system ?log|logged)", s_log_host),
     (r"build[\s-]*id", s_buildid),
     (r"\bport\b", s_port),
     (r"\b(md5|sha-?1|sha-?256|sha-?512|hash)\b", s_hash),
