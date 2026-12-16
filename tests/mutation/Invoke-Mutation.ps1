@@ -28,8 +28,10 @@ param(
 $Toolkit = (Resolve-Path $Toolkit).Path
 # Windows PowerShell started from PowerShell 7 inherits 7's module path and then cannot load its own modules
 # ('Microsoft.PowerShell.Security could not be loaded'): give children the Windows PowerShell 5.1 path.
+$modPath = $null
 if ($Shell -like 'powershell*' -and $IsWindows) {
-    $env:PSModulePath = (@("$env:USERPROFILE\Documents\WindowsPowerShell\Modules", [Environment]::GetEnvironmentVariable('PSModulePath', 'Machine')) | Where-Object { $_ }) -join ';'
+    $modPath = (@("$env:USERPROFILE\Documents\WindowsPowerShell\Modules", [Environment]::GetEnvironmentVariable('PSModulePath', 'Machine')) | Where-Object { $_ }) -join ';'
+    $env:PSModulePath = $modPath
 }
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $Functions = 'Use-CpConfig', 'Test-CpConfig', 'Protect-Service', 'Test-SharingNeeded', 'CanDestroy', 'Test-Required', 'Test-RemoveListed', 'Get-ProgramVerdict', 'Remove-BadSoftware',
@@ -86,7 +88,8 @@ $pick = @($mutants | Sort-Object { $rng.Next() } | Select-Object -First $Sample)
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ("cpmut-" + [guid]::NewGuid().ToString('N').Substring(0, 8)); New-Item -ItemType Directory $tmp | Out-Null
 $i = 0; foreach ($m in $pick) { $m | Add-Member -NotePropertyName Id -NotePropertyValue (++$i) -Force }
 $results = $pick | ForEach-Object -ThrottleLimit $Workers -Parallel {
-    $m = $_; $Shell = $using:Shell; $src = $using:src; $tmp = $using:tmp; $Tests = $using:Tests; $root = $using:root; $TimeoutSec = $using:TimeoutSec
+    $m = $_; $Shell = $using:Shell; $modPath = $using:modPath; if ($modPath) { $env:PSModulePath = $modPath }   # each parallel runspace puts PowerShell 7's paths back
+    $src = $using:src; $tmp = $using:tmp; $Tests = $using:Tests; $root = $using:root; $TimeoutSec = $using:TimeoutSec
     $mut = $src.Substring(0, $m.Start) + $m.To + $src.Substring($m.End)
     $dir = Join-Path $tmp "m$($m.Id)"; New-Item -ItemType Directory $dir | Out-Null
     $file = Join-Path $dir 'CyberPatriot-Toolkit.ps1'; [IO.File]::WriteAllText($file, $mut, (New-Object Text.UTF8Encoding $true))
@@ -99,7 +102,12 @@ $results = $pick | ForEach-Object -ThrottleLimit $Workers -Parallel {
     foreach ($c in $cmds) {
         $p = Start-Process $Shell -ArgumentList @($c | ForEach-Object { '"' + $_ + '"' }) -PassThru -WindowStyle Hidden -RedirectStandardOutput (Join-Path $dir 'out.txt') -RedirectStandardError (Join-Path $dir 'err.txt')
         if (-not $p.WaitForExit($TimeoutSec * 1000)) { $p.Kill($true); $m.Result = 'timeout'; break }
-        if ($p.ExitCode -ne 0) { $m.Result = 'killed'; break }
+        if ($p.ExitCode -ne 0) {
+            $m.Result = 'killed'
+            # keep the first failing line so a mutant killed by the environment (not by a test) can be told apart
+            $m | Add-Member -NotePropertyName Why -NotePropertyValue ((@(Get-Content (Join-Path $dir 'out.txt') -ErrorAction SilentlyContinue | Where-Object { $_ -match '^(FAIL|BLOCK|CONTAINER|      )' } | Select-Object -First 3) + @(Get-Content (Join-Path $dir 'err.txt') -ErrorAction SilentlyContinue | Select-Object -First 2)) -join ' | ') -Force
+            break
+        }
     }
     Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue
     $m
@@ -112,4 +120,4 @@ $score = if ($den) { [Math]::Round(100 * $killed / $den, 1) } else { 0 }
 "sampled {0}: killed {1}, timeout {2}, survived {3}, compile-error {4} => score {5}%" -f $results.Count, (C 'killed'), (C 'timeout'), (C 'survived'), (C 'compile'), $score
 "by function:"
 $results | Where-Object { $_.Result -in 'killed', 'timeout', 'survived' } | Group-Object Func | ForEach-Object { "  {0,-34} killed {1,3} / {2,3}" -f $_.Name, @($_.Group | Where-Object { $_.Result -ne 'survived' }).Count, $_.Count }
-if ($Out) { [pscustomobject]@{ tests = $Tests; seed = $Seed; counts = @{ killed = (C 'killed'); timeout = (C 'timeout'); survived = (C 'survived'); compile = (C 'compile') }; score = $score; mutants = @($results | Sort-Object Id | Select-Object Id, Kind, Func, Line, From, To, Result) } | ConvertTo-Json -Depth 5 | Set-Content $Out }
+if ($Out) { [pscustomobject]@{ tests = $Tests; seed = $Seed; counts = @{ killed = (C 'killed'); timeout = (C 'timeout'); survived = (C 'survived'); compile = (C 'compile') }; score = $score; mutants = @($results | Sort-Object Id | Select-Object Id, Kind, Func, Line, From, To, Result, Why) } | ConvertTo-Json -Depth 5 | Set-Content $Out }
