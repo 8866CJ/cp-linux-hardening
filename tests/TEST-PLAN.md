@@ -175,3 +175,7 @@ upgrade output). Nothing for Linux. No CI.
 
 `tests/FINDINGS.md`: failing test, evidence and the reason it is skipped. Code
 is not changed in this branch.
+
+## 7. How to run this plan
+
+`tests/README.md` has the commands: `bats tests/bats` and `python3 tests/py/test_forensics_answer.py` inside a Debian 12 / Ubuntu 22.04 container (the helpers refuse to run elsewhere), `tests/bats/editors.bats` also on FreeBSD; CI does all of it (`.github/workflows/tests.yml`). Requirement ids (L-S1, L-P2, ...) appear in test names. Known bugs are skipped as `KNOWN F-...` (see `FINDINGS.md`). Mutation: `tests/mutation/mutate.py`; scores and how to read them: `MUTATION.md`.
