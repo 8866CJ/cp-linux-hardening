@@ -193,7 +193,10 @@ svc_rcvar() {
 }
 svc_exists()  { service "$1" rcvar >/dev/null 2>&1 || [[ -x /etc/rc.d/$1 || -x /usr/local/etc/rc.d/$1 ]]; }
 svc_enabled() { service "$1" enabled >/dev/null 2>&1; }
-svc_running() { service "$1" onestatus >/dev/null 2>&1; }
+svc_running() {
+  case $1 in jail) [[ -n $(jls -q jid 2>/dev/null) ]]; return ;; esac   # "service jail status" succeeds with no jails
+  service "$1" onestatus >/dev/null 2>&1
+}
 svc_script()  { local d; for d in /etc/rc.d /usr/local/etc/rc.d; do [[ -f $d/$1 ]] && { echo "$d/$1"; return 0; }; done; return 1; }
 
 # ---------- rc.conf / loader.conf / periodic.conf (sh "key=value" files) ----------
