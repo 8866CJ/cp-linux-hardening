@@ -56,8 +56,20 @@ done < <(tail -n 4000 "$TMPD/changed" | sort -rn | head -n 600 | sort -n)
 cut -d' ' -f2- "$TMPD/changed" >>"$CP_LOG"
 
 # ---------------------------------------------------------------------------------------------------------------
-section "R2 Package files that differ from the package (dpkg --verify)"
-dpkg --verify 2>/dev/null | grep -v '^??5?????? c /etc/\(apt/apt.conf.d/\|default/grub\|motd\)' >"$TMPD/verify"
+section "R2 Package files that differ from the package (conffiles; dpkg --verify of the security packages)"
+# A full dpkg --verify hashes every packaged file: 30 minutes on a busy desktop VM. By default: every conffile
+# against its recorded md5 (fast, finds the edited configs), plus a full verify of the packages that guard logins and
+# privileges, capped at 5 minutes. --deep verifies everything.
+if (( DEEP )); then
+  dpkg --verify 2>/dev/null >"$TMPD/verify.raw"
+else
+  dpkg-query -W -f='${Conffiles}\n' 2>/dev/null | awk 'NF>=2 && $NF!="obsolete" && $NF!="newconffile" {print $2"  "$1}' |
+    md5sum -c --quiet 2>/dev/null | awk -F': ' '$2 ~ /FAILED$/ && $2 !~ /open or read/ {print "??5?????? c "$1}' >"$TMPD/verify.raw"
+  SECPKGS=(sudo passwd login libpam-modules libpam-modules-bin libpam-runtime openssh-server openssh-client coreutils util-linux procps bash dash cron systemd libc-bin)
+  mapfile -t sp < <(for p in "${SECPKGS[@]}"; do dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q 'ok installed' && echo "$p"; done)
+  (( ${#sp[@]} )) && timeout 300 dpkg --verify "${sp[@]}" 2>/dev/null | grep -v ' c /' >>"$TMPD/verify.raw"
+fi
+grep -v '^??5?????? c /etc/\(apt/apt.conf.d/\|default/grub\|motd\)' "$TMPD/verify.raw" >"$TMPD/verify"
 while read -r flags kind path; do
   [[ -z $path ]] && path=$kind
   is_protected_path "$path" && continue
