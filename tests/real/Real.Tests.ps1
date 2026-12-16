@@ -50,10 +50,12 @@ Describe 'Real local accounts (CI runner only)' -Skip:(-not $script:Real) {
         ((Get-LocalGroupMember $script:AdminGrp | ForEach-Object Name | Sort-Object) -join '|') | Should -Be $g
     }
     It 'the built-in Administrator stays enabled when the README lists it as an administrator (real Windows, F-WIN-ADMINDIS)' {
-        Enable-LocalUser 'Administrator'
-        $script:Cfg.Admins = @('cp-test-alice', $env:USERNAME, 'Administrator')
+        $b = Get-LocalUser | Where-Object { $_.SID.Value -match '-500$' }   # found by SID: the runner renames it
+        if (-not $b -or $b.Name -eq $env:USERNAME) { Set-ItResult -Skipped -Because 'the built-in Administrator is the account running the tests on this machine'; return }
+        Enable-LocalUser $b.Name
+        $script:Cfg.Admins = @('cp-test-alice', $env:USERNAME, $b.Name)
         Invoke-UserAudit $Cfg.Admins $Cfg.Users 6>$null
-        $enabled = (Get-LocalUser 'Administrator').Enabled
+        $enabled = (Get-LocalUser $b.Name).Enabled
         if ($env:CP_STRICT -eq '1') { $enabled | Should -BeTrue }
         elseif ($enabled) { throw 'F-WIN-ADMINDIS no longer reproduces: remove the known-bug mark' }
         else { Set-ItResult -Skipped -Because 'KNOWN F-WIN-ADMINDIS: Invoke-UserAudit disabled the built-in Administrator the README lists' }
