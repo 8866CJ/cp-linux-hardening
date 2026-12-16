@@ -7,8 +7,8 @@ the FreeBSD Handbook security chapter and `security(7)`), the README contract
 and general admin-script properties. A test must be able to fail because the
 *requirement* is violated, never merely because output changed.
 
-Companion plans: `tests/TEST-PLAN.md` on the `windows` branch (Windows scripts)
-and bluefire `tests/TEST-PLAN.md` (the scoring engine).
+Companion plans: `tests/TEST-PLAN-windows.md` on the `windows` branch (Windows scripts)
+and `tests/TEST-PLAN.md` in the bluefire repository (the scoring engine).
 
 ## 0. Why
 
