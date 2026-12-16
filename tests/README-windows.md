@@ -3,9 +3,9 @@
 Two kinds of test live here, and they answer different questions.
 
 * `windows/tests/Test-AuditPreview.ps1` (older) checks that the audit preview and the forensics writer do what their author meant.
-* `tests/` (this folder) checks what the README, CyberPatriot and the CIS benchmarks **need**. Start with [`TEST-PLAN.md`](TEST-PLAN.md):
-  every requirement, where it came from, and which test covers it. [`FINDINGS.md`](FINDINGS.md) lists the real bugs the tests found.
-  [`MUTATION.md`](MUTATION.md) says how strong the tests are, as numbers.
+* `tests/` (this folder) checks what the README, CyberPatriot and the CIS benchmarks **need**. Start with [`TEST-PLAN-windows.md`](TEST-PLAN-windows.md):
+  every requirement, where it came from, and which test covers it. [`FINDINGS-windows.md`](FINDINGS-windows.md) lists the real bugs the tests found.
+  [`MUTATION-windows.md`](MUTATION-windows.md) says how strong the tests are, as numbers.
 
 ## Run it (safe on your own PC)
 
@@ -47,5 +47,5 @@ job does). The same `-Seed` gives the same sample.
 
 ## CI
 
-`.github/workflows/tests.yml`: parse every script in Windows PowerShell 5.1 and 7, Pester on both, the real-account tests on a
+`.github/workflows/tests-windows.yml`: parse every script in Windows PowerShell 5.1 and 7, Pester on both, the real-account tests on a
 Windows Server 2022 runner, and (on demand) the mutation measurement.

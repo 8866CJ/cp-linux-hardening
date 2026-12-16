@@ -8,8 +8,8 @@ spec the user wrote, not the code), and ordinary properties a hardening script
 must have. A test exists to fail when one of these is violated. It is **not**
 allowed to assert "the function returns what it returns today".
 
-Companion plan for Linux and FreeBSD: `tests/TEST-PLAN.md` on `main`.
-Companion plan for the scoring engine: bluefire `tests/TEST-PLAN.md`.
+Companion plan for Linux and FreeBSD: `tests/TEST-PLAN.md` (on `main`).
+Companion plan for the scoring engine: the bluefire repository, `tests/TEST-PLAN.md`.
 
 ## 0. Why this plan exists
 
@@ -154,7 +154,7 @@ removal call, empty a pattern list. A test suite is only worth the mutants it
 kills. `tests/mutation/Invoke-Mutation.ps1` applies the mutants to the key
 functions one at a time, runs the suite, and reports killed / survived /
 not-covered. The score is recorded before and after the new tests in
-`tests/MUTATION.md`.
+`tests/MUTATION-windows.md`.
 
 ## 5. Gap matrix
 
@@ -198,6 +198,6 @@ cosmetic.
 
 ## 6. Real bugs found
 
-Recorded in `tests/FINDINGS.md` with the failing test, the evidence and the
+Recorded in `tests/FINDINGS-windows.md` with the failing test, the evidence and the
 reason it is skipped. The tests are not changed to match the code, and the
 code is not changed in this branch.
