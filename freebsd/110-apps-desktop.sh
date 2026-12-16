@@ -1,0 +1,365 @@
+#!/usr/bin/env bash
+# freebsd/110-apps-desktop.sh - display manager, browsers and application server configs on FreeBSD.
+# Changes: LightDM seat settings (DM_HARDEN), Chromium profile content settings (CHROMIUM_*), a Firefox policy file
+# (FIREFOX_POLICY), and the settings of apache24, nginx, PHP, vsftpd, Samba and MySQL/MariaDB (one option each).
+# A server's config is only edited when the service is in REQUIRED_SERVICES or is installed and enabled; each edit is
+# validated (configtest / nginx -t / testparm) and the service must come back up, or every file goes back.
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+. "$HERE/lib/common.sh"
+. "$HERE/lib/persist.sh"
+cp_init "DISPLAY-MANAGER" "$@"
+
+PY=$(command -v python3 2>/dev/null || ls /usr/local/bin/python3.[0-9]* 2>/dev/null | grep -E 'python3\.[0-9]+$' | tail -1)
+LE=${CP_LOCALETC:-/usr/local/etc}   # override only to test the script against sample files
+edit_with() { # file function args... : function prints the new content of file on stdout; written in place
+  local f=$1 t; shift; t=$(mktemp) || return 1
+  "$@" >"$t" || { rm -f "$t"; return 1; }
+  backup_file "$f"; cat "$t" >"$f"; local rc=$?; rm -f "$t"; return $rc
+}
+restore() { local f; for f in "$@"; do [[ -e "$CP_BACKUP$f" ]] && cp -p "$CP_BACKUP$f" "$f"; done; return 0; }
+svc_restart_ok() { # name [reload|restart|graceful] : only if it was running; it must still run afterwards
+  svc_running "$1" || return 0
+  service "$1" "${2:-restart}" || return 1
+  sleep 2; svc_running "$1"
+}
+reviewed() { # rc.d name, label : settings are edited only for required, or installed-and-enabled, services
+  is_protected_service "$1" && return 0
+  svc_enabled "$1" && { info "$2 is enabled but not in REQUIRED_SERVICES - hardened anyway; 50-services.sh asks whether to disable it"; return 0; }
+  info "$2 is installed but not enabled or required - its settings are not edited"
+  return 1
+}
+http_ok() { fetch -q -T 5 -o /dev/null "http://127.0.0.1${1:-/}" 2>/dev/null; }
+
+# ---------- display manager ----------
+section "Display manager"
+dms=()
+for s in lightdm gdm sddm slim xdm; do yes_value "$(rc_get "${s}_enable" 2>/dev/null)" && dms+=("$s"); done
+grep -Eq '^[^#]*xdm.*[[:space:]]on[[:space:]]' /etc/ttys 2>/dev/null && dms+=("xdm (from /etc/ttys)")
+info "display manager(s) enabled in rc.conf: ${dms[*]:-none} (the README may say it must stay as it is)"
+LD=$LE/lightdm
+if [[ -d $LD ]]; then
+  LFILES=("$LD/lightdm.conf"); for f in "$LD"/lightdm.conf.d/*.conf; do [[ -f $f ]] && LFILES+=("$f"); done
+  for f in "${LFILES[@]}"; do
+    [[ -f $f ]] || continue
+    al=$(ini_get "$f" 'Seat:*' autologin-user); [[ -n $al ]] && info "$f: LightDM auto-logs in '$al' - the practice images do this on purpose; leave it unless the README says otherwise"
+    [[ $(ini_get "$f" 'Seat:*' greeter-show-manual-login) == false ]] && report "$f: greeter-show-manual-login=false"
+  done
+  LDC=$LD/lightdm.conf
+  for kv in allow-guest=false greeter-allow-guest=false greeter-hide-users=true greeter-show-remote-login=false xserver-allow-tcp=false; do
+    k=${kv%%=*}; want=${kv#*=}; bad=()
+    for f in "${LFILES[@]}"; do
+      [[ -f $f && $f != "$LDC" ]] || continue
+      v=$(ini_get "$f" 'Seat:*' "$k"); [[ -n $v && ${v,,} != "$want" ]] && bad+=("$f")
+    done
+    cur=""; [[ -f $LDC ]] && cur=$(ini_get "$LDC" 'Seat:*' "$k")
+    if [[ ${cur,,} == "$want" && ${#bad[@]} -eq 0 ]]; then ok "LightDM $k=$want"; continue; fi
+    if [[ ${DM_HARDEN,,} == no ]]; then report "LightDM $k is ${cur:-unset}${bad:+ (also set in ${bad[*]})} - DM_HARDEN=no"; continue; fi
+    lset() { local f; for f in "$@"; do [[ -f $f ]] || : >"$f"; edit_with "$f" ini_set_stream "$f" 'Seat:*' "$k" "$want" || return 1; done; }
+    fix "LightDM: $k=$want in [Seat:*] of $LDC${bad:+ and ${bad[*]}} (was ${cur:-unset}; applies at the next greeter)" lset "$LDC" "${bad[@]}"
+  done
+else
+  info "LightDM is not installed ($LD missing)"
+fi
+
+# ---------- browsers ----------
+CP_CAT="BROWSER"
+section "Chromium profiles (every user)"
+CHR_BLOCK=(popups subresource_filter ads automatic_downloads mixed_script)
+mapfile -t PREFS < <(find /home /root -maxdepth 6 -name Preferences \( -path '*/.config/chromium/*' -o -path '*/.config/google-chrome*/*' -o -path '*/.config/BraveSoftware/*' -o -path '*/.config/iridium/*' \) 2>/dev/null)
+chr_scan() {
+  "$PY" -I - "$1" "${CHR_BLOCK[@]}" <<'PY'
+import json, sys
+f, block = sys.argv[1], sys.argv[2:]
+try: d = json.load(open(f))
+except Exception as e: print(f"# unreadable: {e}"); sys.exit()
+dc = d.get("profile", {}).get("default_content_setting_values", {})
+for k, v in sorted(dc.items()): print(f"# default_content_setting_values.{k} = {v}")
+for k in block:
+    if dc.get(k) == 1: print(f"profile.default_content_setting_values.{k} 2")
+ex = d.get("profile", {}).get("content_settings", {}).get("exceptions", {})
+for k in block:
+    for site, val in (ex.get(k) or {}).items():
+        if isinstance(val, dict) and val.get("setting") == 1: print(f"# exception: {k} allowed for {site}")
+if d.get("safebrowsing", {}).get("enabled") is False: print("safebrowsing.enabled true")
+for path in ("https_only_mode_enabled", "credentials_enable_service"):
+    if path in d: print(f"# {path} = {d[path]}")
+if d.get("download", {}).get("prompt_for_download") is False: print("# download.prompt_for_download = false")
+for eid, e in (d.get("extensions", {}).get("settings", {}) or {}).items():
+    m = e.get("manifest", {}) or {}
+    if m.get("name") and e.get("location") not in (5, 10): print(f"# extension {eid}: {m.get('name')} (location {e.get('location')})")
+if d.get("homepage"): print(f"# homepage = {d['homepage']}")
+if d.get("session", {}).get("startup_urls"): print(f"# startup_urls = {d['session']['startup_urls']}")
+PY
+}
+chr_apply() { # file key value ...
+  local f=$1 owner; shift
+  owner=$(file_owner "$f")
+  if pgrep -u "$owner" -f '(chrome|chromium|brave|iridium)' >/dev/null 2>&1; then
+    [[ ${CHROMIUM_CLOSE,,} == no ]] && { echo "the browser of $owner is running and CHROMIUM_CLOSE=no; it would overwrite the change"; return 1; }
+    pkill -u "$owner" -f '(chrome|chromium|brave|iridium)'; sleep 3; pkill -9 -u "$owner" -f '(chrome|chromium|brave|iridium)' 2>/dev/null; sleep 1
+  fi
+  backup_file "$f"
+  "$PY" -I - "$f" "$@" <<'PY'
+import json, sys
+f, kv = sys.argv[1], sys.argv[2:]
+d = json.load(open(f))
+for k, v in zip(kv[0::2], kv[1::2]):
+    cur = d; parts = k.split(".")
+    for p in parts[:-1]: cur = cur.setdefault(p, {})
+    cur[parts[-1]] = json.loads(v)
+with open(f, "r+") as fh:   # same inode: owner and mode stay
+    fh.seek(0); json.dump(d, fh, separators=(",", ":")); fh.truncate()
+PY
+}
+if (( ${#PREFS[@]} == 0 )); then info "no Chromium-family browser profiles found"
+elif [[ -z $PY ]]; then
+  report "python3 is not installed, so ${#PREFS[@]} Chromium profile(s) cannot be read or fixed here: ${PREFS[*]} - set pop-ups, intrusive ads and automatic downloads to Block, and Safe Browsing on, in each browser by hand"
+fi
+for f in "${PREFS[@]}"; do
+  [[ -n $PY ]] || break
+  is_protected_path "$f" && continue
+  todo=()
+  while IFS= read -r l; do
+    if [[ $l == '#'* ]]; then info "$f: ${l#\# }"; else read -ra kv <<<"$l"; todo+=("${kv[@]}"); fi
+  done < <(chr_scan "$f")
+  if (( ${#todo[@]} )) && [[ ${CHROMIUM_PROFILE_HARDEN,,} != no ]]; then
+    fix "browser profile $f: $(printf '%s=%s ' "${todo[@]}")(1 allow -> 2 block)" chr_apply "$f" "${todo[@]}"
+  elif (( ${#todo[@]} )); then report "browser profile $f needs: ${todo[*]} (CHROMIUM_PROFILE_HARDEN=no)"
+  else ok "browser profile $f: no content setting allows what should be blocked"; fi
+done
+for d in $LE/chromium/policies/managed /usr/local/etc/chrome/policies/managed; do
+  [[ -d $d ]] && for f in "$d"/*.json; do [[ -f $f ]] && { report "Chromium policy file $f - read it:"; sed 's/^/      /' "$f" | head -30 | tee -a "$CP_LOG"; }; done
+done
+
+section "Firefox"
+FFDIRS=(); for d in /usr/local/lib/firefox /usr/local/lib/firefox-esr; do [[ -d $d ]] && FFDIRS+=("$d"); done
+WANT_POL='{"DisableTelemetry": true, "DisableFirefoxStudies": true, "PopupBlocking": {"Default": true}, "ExtensionUpdate": true}'
+ff_policy() { # policies.json : merge WANT_POL into it (python), or write it fresh (no python, no file)
+  local f=$1
+  mkdir -p "$(dirname "$f")"
+  if [[ -f $f && -n $PY ]]; then
+    backup_file "$f"
+    "$PY" -I - "$f" "$WANT_POL" <<'PY'
+import json, sys
+f, want = sys.argv[1], json.loads(sys.argv[2])
+d = json.load(open(f))
+p = d.setdefault("policies", {})
+for k, v in want.items():
+    if isinstance(v, dict):
+        if not isinstance(p.get(k), dict):
+            p[k] = {}
+        p[k].update(v)
+    else:
+        p[k] = v
+json.dump(d, open(f, "w"), indent=2)
+PY
+  elif [[ ! -f $f ]]; then
+    printf '{\n  "policies": %s\n}\n' "$WANT_POL" >"$f" && chmod 644 "$f"
+  else echo "python3 is missing and $f exists; not merged"; return 1; fi
+}
+if (( ${#FFDIRS[@]} == 0 )); then info "Firefox is not installed"; fi
+for d in "${FFDIRS[@]}"; do
+  P=$d/distribution/policies.json
+  if [[ -f $P ]]; then
+    info "Firefox policy file $P:"; sed 's/^/      /' "$P" | head -40 | tee -a "$CP_LOG"
+    grep -Eq '"(Proxy|Certificates|ExtensionSettings|Extensions|Homepage|DisableAppUpdate|SSLVersionMin|DNSOverHTTPS|OverrideFirstRunPage|DisableSecurityBypass)"' "$P" &&
+      report "$P sets policies that may be planted (proxy, certificates, extensions, homepage, updates off) - read it"
+    grep -Eq '"Default"[[:space:]]*:[[:space:]]*true' "$P" && grep -q '"DisableTelemetry"[[:space:]]*:[[:space:]]*true' "$P" && { ok "$P blocks pop-ups and telemetry"; continue; }
+  fi
+  if [[ ${FIREFOX_POLICY,,} == no ]]; then report "no hardened Firefox policy in $P (FIREFOX_POLICY=no)"; continue; fi
+  fix "Firefox policy $P: pop-ups blocked, telemetry and studies off ($( [[ -f $P ]] && echo merged || echo new file))" ff_policy "$P"
+done
+while IFS= read -r f; do
+  while IFS= read -r l; do report "$f: $l"; done < <(grep -E 'user_pref\("(browser\.safebrowsing\.(malware|phishing|downloads)\.enabled", false|dom\.disable_open_during_load", false|xpinstall\.signatures\.required", false|network\.proxy\.(type|http|socks)"|browser\.startup\.homepage"|security\.tls\.version\.min"|signon\.rememberSignons", true)' "$f")
+done < <(find /home /root -maxdepth 6 \( -name prefs.js -o -name user.js \) -path '*/.mozilla/*' 2>/dev/null)
+
+# ---------- application servers ----------
+CP_CAT="APP-CONFIG"
+section "apache24"
+A=$LE/apache24
+if [[ -f $A/httpd.conf ]] && reviewed apache24 apache24; then
+  declare -A AP_WANT=([ServerTokens]=Prod [ServerSignature]=Off [TraceEnable]=Off)
+  AFILES=("$A/httpd.conf")
+  for f in "$A"/Includes/*.conf "$A"/modules.d/*.conf; do [[ -f $f ]] && AFILES+=("$f"); done
+  while read -r inc; do   # extra/*.conf files httpd.conf actually includes
+    inc=${inc#etc/apache24/}; inc=${inc#/usr/local/etc/apache24/}
+    for f in "$A"/$inc; do [[ -f $f ]] && AFILES+=("$f"); done
+  done < <(awk 'tolower($1) ~ /^include(optional)?$/ && $2 ~ /extra\// {print $2}' "$A/httpd.conf")
+  ap_files() { local f; for f in "${AFILES[@]}"; do grep -Eqi "^[[:space:]]*$1[[:space:]]" "$f" && echo "$f"; done; }
+  ap_todo=()
+  for k in ServerTokens ServerSignature TraceEnable; do
+    mapfile -t fs < <(ap_files "$k")
+    v=""; for f in "${fs[@]}"; do v=$(flat_get "$f" "$k"); done
+    if [[ ${v,,} == "${AP_WANT[$k],,}" ]]; then ok "apache24: $k ${AP_WANT[$k]}"; else ap_todo+=("$k"); info "apache24: $k = ${v:-unset (the default is the insecure value)}"; fi
+  done
+  ap_apply() {
+    local k f fs touched=() before=1
+    http_ok || before=0
+    for k in "$@"; do
+      mapfile -t fs < <(ap_files "$k"); (( ${#fs[@]} )) || fs=("$A/httpd.conf")
+      for f in "${fs[@]}"; do edit_with "$f" flat_set_stream "$f" "$k" "$k ${AP_WANT[$k]}" || return 1; touched+=("$f"); done
+    done
+    if apachectl configtest && svc_restart_ok apache24 graceful && { (( ! before )) || http_ok; }; then return 0; fi
+    echo "apachectl configtest, the graceful restart or the site check failed; restoring ${touched[*]}"
+    restore "${touched[@]}"; svc_restart_ok apache24 graceful; return 1
+  }
+  if (( ${#ap_todo[@]} )) && [[ ${APACHE_HARDEN,,} != no ]]; then
+    fix "apache24: ${ap_todo[*]} -> Prod/Off/Off, configtest, graceful restart, site check (rolled back on failure)" ap_apply "${ap_todo[@]}"
+  elif (( ${#ap_todo[@]} )); then report "apache24: ${ap_todo[*]} not hardened (APACHE_HARDEN=no)"; fi
+  for f in "${AFILES[@]}"; do grep -nE '^[[:space:]]*Options[^#]*[[:space:]+]Indexes' "$f" | while IFS= read -r l; do report "apache24 directory listing on: $f:$l"; done; done
+  for f in "${AFILES[@]}"; do grep -nEi '^[[:space:]]*LoadModule[[:space:]]+(userdir|status|info|dav|cgi|cgid|autoindex)_module' "$f" | while IFS= read -r l; do info "apache24 module loaded: $f:$l"; done; done
+else info "apache24 is not installed or not reviewed"; fi
+
+section "nginx"
+N=$LE/nginx/nginx.conf
+if [[ -f $N ]] && reviewed nginx nginx; then
+  if nginx_tokens_off "$N" && ! grep -Eq '^[^#]*server_tokens[[:space:]]+(on|build)' "$N"; then ok "nginx: server_tokens off"
+  elif [[ ${NGINX_HARDEN,,} == no ]]; then report "nginx: server_tokens is not off (NGINX_HARDEN=no)"
+  else
+    ng_apply() {
+      edit_with "$N" nginx_tokens_stream "$N" || return 1
+      if nginx -t && svc_restart_ok nginx reload; then return 0; fi
+      echo "nginx -t or reload failed; restoring $N"; restore "$N"; svc_restart_ok nginx reload; return 1
+    }
+    fix "nginx: server_tokens off in $N, nginx -t, reload (rolled back on failure)" ng_apply
+  fi
+  grep -rnE '^[^#]*autoindex[[:space:]]+on' "$LE/nginx" 2>/dev/null | while IFS= read -r l; do report "nginx directory listing on: $l"; done
+else info "nginx is not installed or not reviewed"; fi
+
+section "PHP"
+PI=$LE/php.ini
+if [[ -f $PI || -f $LE/php.ini-production ]]; then
+  php_apply() { # key=value...
+    local kv
+    if [[ ! -f $PI ]]; then cp -p "$LE/php.ini-production" "$PI" || return 1; fi
+    for kv in "$@"; do edit_with "$PI" flat_set_stream "$PI" "${kv%%=*}" "${kv%%=*} = ${kv#*=}" || return 1; done
+    svc_restart_ok php_fpm reload || svc_restart_ok php-fpm reload || true
+    svc_running apache24 && { apachectl configtest && service apache24 graceful; }
+    return 0
+  }
+  todo=()
+  [[ -f $PI ]] || info "$PI does not exist (PHP runs on built-in defaults, expose_php On); it is created from php.ini-production"
+  for kv in expose_php=Off allow_url_include=Off display_errors=Off; do
+    cur=""; [[ -f $PI ]] && cur=$(flat_get "$PI" "${kv%%=*}")
+    [[ ${cur,,} == off || ${cur} == 0 ]] && { ok "php: ${kv%%=*} = $cur"; continue; }
+    todo+=("$kv")
+  done
+  [[ -f $PI ]] && info "php: allow_url_fopen = $(flat_get "$PI" allow_url_fopen), disable_functions = $(flat_get "$PI" disable_functions)"
+  if (( ${#todo[@]} )); then
+    if [[ ${PHP_HARDEN,,} == no ]]; then report "php: ${todo[*]} not set (PHP_HARDEN=no)"
+    else fix "php: ${todo[*]} in $PI, then reload php-fpm / apache24 if they run" php_apply "${todo[@]}"; fi
+  fi
+else info "PHP is not installed"; fi
+
+section "vsftpd"
+VF=$LE/vsftpd.conf
+if [[ -f $VF ]] && reviewed vsftpd vsftpd; then
+  vs_get() { local v; v=$(flat_get "$VF" "$1"); echo "${v^^}"; }
+  vs_apply() { # key=value ...
+    local kv
+    for kv in "$@"; do edit_with "$VF" flat_set_stream "$VF" "${kv%%=*}" "$kv" || return 1; done
+    if svc_restart_ok vsftpd restart; then return 0; fi
+    echo "vsftpd did not come back with the new settings; restoring $VF"; restore "$VF"; svc_restart_ok vsftpd restart; return 1
+  }
+  todo=()
+  if [[ ${FTP_MODE,,} == anonymous-only ]]; then
+    [[ $(vs_get anonymous_enable) == YES ]] || todo+=(anonymous_enable=YES)
+    [[ $(vs_get local_enable) == NO ]] || todo+=(local_enable=NO)
+    [[ -n $FTP_ROOT && -d $FTP_ROOT && $(flat_get "$VF" anon_root) != "$FTP_ROOT" ]] && todo+=("anon_root=$FTP_ROOT")
+  else
+    [[ $(vs_get anonymous_enable) == YES ]] && todo+=(anonymous_enable=NO)
+    if [[ $(vs_get local_enable) != NO && $(vs_get chroot_local_user) != YES ]]; then
+      # allow_writeable_chroot: vsftpd refuses a chroot into a writable home ("500 OOPS"), which would lock users out.
+      todo+=(chroot_local_user=YES allow_writeable_chroot=YES)
+    fi
+  fi
+  [[ $(vs_get anon_upload_enable) == YES ]] && todo+=(anon_upload_enable=NO)
+  [[ $(vs_get anon_mkdir_write_enable) == YES ]] && todo+=(anon_mkdir_write_enable=NO)
+  [[ $(vs_get anon_other_write_enable) == YES ]] && todo+=(anon_other_write_enable=NO)
+  if (( ${#todo[@]} == 0 )); then ok "vsftpd: anonymous access and uploads are as the config wants (FTP_MODE=${FTP_MODE:-normal})"
+  elif [[ ${VSFTPD_HARDEN,,} == no ]]; then report "vsftpd would need: ${todo[*]} (VSFTPD_HARDEN=no)"
+  else fix "vsftpd: ${todo[*]} in $VF, restart (rolled back if it does not come up)" vs_apply "${todo[@]}"; fi
+  info "vsftpd, decide by hand: write_enable=$(vs_get write_enable) ssl_enable=$(vs_get ssl_enable) xferlog_enable=$(vs_get xferlog_enable) local_umask=$(vs_get local_umask) anon_umask=$(vs_get anon_umask)"
+elif [[ -f $VF ]]; then :
+else info "vsftpd is not installed"; fi
+
+section "Samba"
+SC=$LE/smb4.conf
+if [[ -f $SC ]] && reviewed samba_server samba; then
+  smb_sections() { awk '/^[ \t]*\[/ { t = $0; sub(/^[ \t]*\[/, "", t); sub(/\].*$/, "", t); print t }' "$SC"; }
+  todo=()
+  [[ $(ini_get "$SC" global "restrict anonymous") == 2 ]] || todo+=("global|restrict anonymous|2")
+  mp=$(ini_get "$SC" global "server min protocol"); [[ ${mp^^} == SMB2* || ${mp^^} == SMB3* ]] || todo+=("global|server min protocol|SMB2")
+  mg=$(ini_get "$SC" global "map to guest"); [[ -z $mg || ${mg,,} == never ]] || todo+=("global|map to guest|never")
+  while IFS= read -r s; do
+    [[ ${s,,} == global ]] && continue
+    for k in "guest ok" public; do v=$(ini_get "$SC" "$s" "$k"); [[ ${v,,} == yes || ${v,,} == true ]] && todo+=("$s|$k|no"); done
+  done < <(smb_sections)
+  smb_apply() {
+    local e t; t=$(mktemp) || return 1; cp -p "$SC" "$t"
+    for e in "$@"; do IFS='|' read -r s k v <<<"$e"; ini_set_stream "$t" "$s" "$k" "$v" " = " >"$t.n" && mv "$t.n" "$t"; done
+    if ! testparm -s "$t" >/dev/null 2>&1; then echo "testparm rejects the edited smb4.conf; left unchanged"; rm -f "$t"; return 1; fi
+    backup_file "$SC"; cat "$t" >"$SC"; rm -f "$t"
+    svc_restart_ok samba_server restart || { echo "samba did not come back; restoring"; restore "$SC"; svc_restart_ok samba_server restart; return 1; }
+  }
+  if (( ${#todo[@]} == 0 )); then ok "samba: no guest shares, anonymous restricted, SMB1 off"
+  elif [[ ${SAMBA_HARDEN,,} == no ]]; then report "samba would need: ${todo[*]} (SAMBA_HARDEN=no)"
+  else
+    report "samba: guest access is turned off on shares too; if the README says a share is public, set SAMBA_HARDEN=no and fix the rest by hand"
+    fix "samba: $(printf '[%s] ' "${todo[@]}") in $SC (testparm checked, restart, rolled back on failure)" smb_apply "${todo[@]}"
+  fi
+  grep -nEi '^[[:space:]]*(path|writ(e)?able|read only|valid users|force user)[[:space:]]*=' "$SC" | while IFS= read -r l; do info "samba: $l"; done
+elif [[ -f $SC ]]; then :
+else info "Samba is not installed"; fi
+
+section "MySQL / MariaDB"
+MYF=()
+for f in $LE/mysql/my.cnf $LE/mysql/conf.d/*.cnf $LE/my.cnf; do [[ -f $f ]] && MYF+=("$f"); done
+if (( ${#MYF[@]} )) && reviewed mysql-server "mysql/mariadb"; then
+  my_files_with() { local f; for f in "${MYF[@]}"; do [[ -n $(ini_get "$f" mysqld "$1") ]] && echo "$f"; done; }
+  main=""; for f in "${MYF[@]}"; do grep -Eq '^[[:space:]]*\[mysqld\]' "$f" && main=$f; done; main=${main:-${MYF[0]}}
+  todo=()
+  for k in local-infile local_infile; do for f in $(my_files_with "$k"); do [[ $(ini_get "$f" mysqld "$k") == 0 ]] || todo+=("$f|$k|0"); done; done
+  [[ -z $(my_files_with local-infile)$(my_files_with local_infile) ]] && todo+=("$main|local-infile|0")
+  for f in $(my_files_with skip-grant-tables); do report "$f: skip-grant-tables is set - anyone can log in to the database as anyone"; todo+=("$f|skip-grant-tables|DROP"); done
+  ba=""; for f in $(my_files_with bind-address); do ba=$(ini_get "$f" mysqld bind-address); done
+  if [[ $ba != 127.0.0.1 && $ba != localhost && $ba != ::1 ]]; then
+    # A required database may serve other machines (the README decides), so bind-address is only changed when the
+    # service is not required.
+    if is_protected_service mysql-server; then report "mysql bind-address = ${ba:-unset (all addresses)} - the README requires the database; if only this machine uses it, set bind-address = 127.0.0.1 by hand"
+    else todo+=("$main|bind-address|127.0.0.1"); fi
+  fi
+  my_apply() {
+    local e f k v touched=()
+    for e in "$@"; do
+      IFS='|' read -r f k v <<<"$e"
+      if [[ $v == DROP ]]; then edit_with "$f" awk -v k="$k" '{t = $0; gsub(/[ \t]/, "", t)} t == k || index(t, k "=") == 1 {print "# disabled by cp scripts: " $0; next} {print}' "$f" || return 1
+      else edit_with "$f" ini_set_stream "$f" mysqld "$k" "$v" " = " || return 1; fi
+      touched+=("$f")
+    done
+    if svc_restart_ok mysql-server restart; then return 0; fi
+    echo "the database did not come back; restoring ${touched[*]}"; restore "${touched[@]}"; svc_restart_ok mysql-server restart; return 1
+  }
+  if (( ${#todo[@]} == 0 )); then ok "mysql: local-infile off, no skip-grant-tables, bind-address ${ba:-?}"
+  elif [[ ${MYSQL_HARDEN,,} == no ]]; then report "mysql would need: ${todo[*]} (MYSQL_HARDEN=no)"
+  else fix "mysql: $(printf '%s ' "${todo[@]##*/}")then restart (rolled back if it does not come up)" my_apply "${todo[@]}"; fi
+else info "MySQL/MariaDB is not installed or not reviewed"; fi
+
+section "Mail and other servers (report only)"
+if [[ -d /etc/mail ]]; then
+  [[ -f /etc/mail/mailer.conf ]] && grep -Ev '^[[:space:]]*(#|$)' /etc/mail/mailer.conf | grep -Ev '/usr/libexec/(sendmail/sendmail|dma)|/usr/local/sbin/sendmail' |
+    while IFS= read -r l; do report "/etc/mail/mailer.conf points mail programs somewhere unusual: $l"; done
+  for f in /etc/mail/*.mc; do
+    [[ -f $f ]] || continue
+    grep -nE "^[^d]*FEATURE\(\`?(promiscuous_relay|relay_entire_domain|relay_hosts_only|accept_unresolvable_domains|loose_relay_check)" "$f" | while IFS= read -r l; do report "sendmail $f: $l (relays mail it should not)"; done
+  done
+  [[ -f /etc/mail/access ]] && grep -nE '^[^#]*RELAY' /etc/mail/access | grep -vE '^[0-9]+:(localhost|127\.0\.0\.1|::1|IPv6:::1)' | while IFS= read -r l; do report "/etc/mail/access relays for: $l"; done
+fi
+if [[ -f $LE/postfix/main.cf ]] && command -v postconf >/dev/null; then
+  mn=$(postconf -h mynetworks 2>/dev/null); info "postfix mynetworks = $mn"
+  [[ $mn =~ (0\.0\.0\.0/0|::/0|/[0-7]([[:space:],]|$)) ]] && report "postfix mynetworks is open ($mn) - an open relay; set it to 127.0.0.0/8 [::1]/128 with postconf -e"
+fi
+for F in /var/db/postgres/data*/pg_hba.conf; do
+  [[ -f $F ]] && grep -nE '^[^#]*[[:space:]]trust([[:space:]]|$)' "$F" | while IFS= read -r l; do report "postgresql trusts without a password: $F:$l"; done
+done
+cp_done

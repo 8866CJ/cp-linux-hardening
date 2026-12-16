@@ -1,0 +1,131 @@
+#!/usr/bin/env bash
+# freebsd/120-updates.sh - periodic(8) security reports, package repository settings, freebsd-update and pkg upgrade.
+# Runs last: updates are slow. Changes: periodic.conf security checks on (PERIODIC_FIX), base system updates
+# (FREEBSD_UPDATE, asks), package upgrades (PKG_UPGRADE, asks; refused if a protected package would be removed).
+# PKG_AUDIT lists packages with known vulnerabilities. The last security run output is shown for a person to read.
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+. "$HERE/lib/common.sh"
+. "$HERE/lib/updates.sh"
+cp_init "UPDATES" "$@"
+
+# ---------- periodic ----------
+section "periodic(8) daily security checks (/etc/periodic.conf)"
+PERIODIC_WANT=(daily_status_security_enable security_status_chksetuid_enable security_status_chkmounts_enable
+               security_status_chkuid0_enable security_status_passwdless_enable security_status_logincheck_enable
+               security_status_neggrpperm_enable security_status_loginfail_enable security_status_kernelmsg_enable
+               security_status_pkgaudit_enable security_status_pkg_checksum_enable daily_backup_passwd_enable)
+[[ $(rc_get pf_enable 2>/dev/null) =~ ^[Yy][Ee][Ss]$ ]] && PERIODIC_WANT+=(security_status_pfdenied_enable)
+[[ $(rc_get firewall_enable 2>/dev/null) =~ ^[Yy][Ee][Ss]$ ]] && PERIODIC_WANT+=(security_status_ipfwdenied_enable security_status_ipfwlimit_enable)
+for k in "${PERIODIC_WANT[@]}"; do
+  cur=$(periodic_get "$k" 2>/dev/null)
+  if [[ ${cur^^} == YES ]]; then ok "$k=YES"; continue; fi
+  if [[ ${PERIODIC_FIX,,} == no ]]; then report "$k=${cur:-unset} (PERIODIC_FIX=no)"; continue; fi
+  fix "$k=YES in /etc/periodic.conf (was ${cur:-unset})" periodic_set "$k" YES
+done
+for k in daily_output daily_status_security_output weekly_output monthly_output; do
+  v=$(periodic_get "$k" 2>/dev/null); info "$k = ${v:-(empty)}"
+  for f in /etc/periodic.conf /etc/periodic.conf.local; do
+    if sh_get "$f" "$k" >/dev/null 2>&1 && [[ -z $(sh_get "$f" "$k") ]]; then report "$f sets $k empty - those reports go nowhere (stock is root)"; fi
+  done
+done
+if grep -Eq '^[^#]*periodic[[:space:]]+daily' /etc/crontab 2>/dev/null; then
+  ok "/etc/crontab runs periodic daily"
+else report "/etc/crontab does not run 'periodic daily' - the security reports never run (stock line: 1 3 * * * root periodic daily)"; fi
+
+section "Latest periodic security output (read it: setuid changes, failed logins, pf blocks, UID 0 accounts)"
+so=$(periodic_get daily_status_security_output 2>/dev/null); so=${so:-$(periodic_get daily_output 2>/dev/null)}; so=${so:-root}
+if [[ $so == /* ]]; then
+  if [[ -s $so ]]; then tail -n 80 "$so" | sed 's/^/      /' | tee -a "$CP_LOG"; else info "$so is empty or missing - periodic has not run since it was set"; fi
+else
+  mb=/var/mail/$so; [[ $so == *@* ]] && mb=""
+  if [[ -n $mb && -s $mb ]]; then
+    out=$(mbox_last_message "$mb" 'security run output')
+    if [[ -n $out ]]; then
+      printf '%s\n' "$out" | grep -v '^[[:space:]]*$' | head -n 120 | sed 's/^/      /' | tee -a "$CP_LOG"
+      report "read the security run output above (from $mb) for planted SUID files, UID 0 accounts and failed logins"
+    else info "no 'security run output' message in $mb yet"; fi
+  else info "no local mailbox for '$so' - periodic security output is not readable here (run: periodic security, as root, to see it now)"; fi
+fi
+for f in /var/log/daily.log /var/log/weekly.log /var/log/monthly.log; do [[ -s $f ]] && info "$f exists ($(wc -l <"$f" | tr -d ' ') lines)"; done
+
+# ---------- package repository settings ----------
+section "Package repositories and update servers"
+fix_os_sources
+for f in /etc/pkg/FreeBSD.conf /usr/local/etc/pkg/repos/*.conf; do
+  [[ -f $f ]] || continue
+  grep -Ev '^[[:space:]]*(#|$)' "$f" | sed "s|^|      $f: |" | tee -a "$CP_LOG"
+  grep -Eo 'url:[[:space:]]*"[^"]*"' "$f" | grep -Evi 'pkg\.freebsd\.org|\$\{?ABI|quarterly|latest' | while IFS= read -r l; do report "$f: unusual repository $l"; done
+  grep -Eo 'url:[[:space:]]*"[^"]*"' "$f" | grep -Ev 'pkg\.freebsd\.org' | grep -q . && report "$f uses a repository other than pkg.FreeBSD.org - is it in the README?"
+done
+if [[ -f /usr/local/etc/pkg.conf ]]; then
+  grep -Ei '^[[:space:]]*(PACKAGESITE|SIGNATURE_TYPE|FINGERPRINTS|PKG_ENV|REPOS_DIR|ABI)[[:space:]]*[:=]' /usr/local/etc/pkg.conf | while IFS= read -r l; do report "/usr/local/etc/pkg.conf changes where or how packages are fetched: $l"; done
+fi
+FU=/etc/freebsd-update.conf
+if [[ -f $FU ]]; then
+  sv=$(awk '$1=="ServerName"{print $2}' "$FU"); kp=$(awk '$1=="KeyPrint"{print $2}' "$FU")
+  [[ $sv == update.FreeBSD.org || -z $sv ]] && ok "freebsd-update ServerName $sv" || report "$FU: ServerName is $sv (stock: update.FreeBSD.org)"
+  [[ -f /var/db/etcupdate/current/etc/freebsd-update.conf ]] && ! cmp -s /var/db/etcupdate/current/etc/freebsd-update.conf "$FU" && report "$FU differs from the stock file (KeyPrint $kp) - diff /var/db/etcupdate/current$FU $FU"
+fi
+
+# ---------- base system ----------
+section "Base system version and freebsd-update"
+kv=$(freebsd-version -k 2>/dev/null); rv=$(freebsd-version -r 2>/dev/null || uname -r); uv=$(freebsd-version -u 2>/dev/null)
+info "installed kernel $kv, running kernel $rv, userland $uv"
+[[ -n $kv && $kv != "$rv" ]] && report "the installed kernel ($kv) is not the running one ($rv) - a reboot is needed to finish updates (reboot only when the team agrees)"
+if is_pkgbase; then
+  info "the base system is installed as packages (pkgbase): base updates come with pkg upgrade below, not freebsd-update"
+elif ! command -v freebsd-update >/dev/null; then
+  report "freebsd-update is missing"
+elif [[ $uv != *-RELEASE* ]]; then
+  report "userland $uv is not a -RELEASE: freebsd-update only updates releases; update from source or pkgbase by hand"
+else
+  fu() { env PAGER=cat freebsd-update --not-running-from-cron "$@"; }
+  fu_all() {
+    fu fetch || return 1
+    if fu updatesready; then fu install || return 1; else echo "no base updates to install"; fi
+    return 0
+  }
+  if fu updatesready >/dev/null 2>&1; then info "base updates are already downloaded and ready (freebsd-update install)"; fi
+  if [[ ${FREEBSD_UPDATE,,} == no ]]; then report "base system updates are not installed by these scripts (FREEBSD_UPDATE=no) - by hand: freebsd-update fetch install"
+  elif ! is_apply; then would "freebsd-update fetch, then install the base security patches (asks first; several minutes)"
+  elif confirm "Run freebsd-update fetch and install now? It can take several minutes."; then
+    info "running freebsd-update fetch / install (output in the log)..."
+    fix "freebsd-update fetch and install" fu_all
+    nk=$(freebsd-version -k 2>/dev/null); [[ $nk != "$(uname -r)" ]] && report "the new kernel $nk is installed but not running: reboot to finish (only when the team agrees)"
+    command -v sshd >/dev/null && { sshd -t 2>>"$CP_LOG" || err "sshd -t fails after the update - check /etc/ssh/sshd_config"; }
+  fi
+fi
+
+# ---------- packages ----------
+section "Package upgrades (pkg)"
+if ! pkg -N >/dev/null 2>&1; then
+  report "pkg is not bootstrapped (pkg -N fails) - no packages are managed with pkg here"
+else
+  pkg update -q >>"$CP_LOG" 2>&1 || report "pkg update failed (no network, or a bad repository config - see the log)"
+  plan=$(pkg upgrade -n 2>/dev/null | pkg_plan_parse)
+  nup=$(awk -F'\t' 'NF && $1 != "REMOVED"' <<<"$plan" | grep -c .)
+  mapfile -t gone < <(awk -F'\t' '$1=="REMOVED"{print $2}' <<<"$plan")
+  bad=(); for p in "${gone[@]}"; do [[ -n $p ]] && is_protected_pkg "$p" && bad+=("$p"); done
+  if [[ -z $plan ]]; then ok "every package is up to date"
+  else
+    info "pkg upgrade would change $nup package(s)$( (( ${#gone[@]} )) && echo " and REMOVE: ${gone[*]}")"
+    if (( ${#bad[@]} )); then err "pkg upgrade would remove protected package(s) ${bad[*]} - not run; upgrade packages one at a time (pkg upgrade NAME)"
+    elif [[ ${PKG_UPGRADE,,} == no ]]; then report "$nup package update(s) pending (PKG_UPGRADE=no) - by hand: pkg upgrade"
+    elif ! is_apply; then would "install $nup package update(s) with pkg upgrade -y (asks first; can take 10-30 minutes)"
+    elif confirm "Install $nup package update(s) now? It can take 10-30 minutes; do it last."; then
+      info "running pkg upgrade -y (output in the log)..."
+      if env ASSUME_ALWAYS_YES=yes pkg upgrade -y >>"$CP_LOG" 2>&1; then changed "installed $nup package update(s)"; else err "pkg upgrade failed (see the log)"; fi
+      for s in "${REQUIRED_SERVICES[@]}"; do k=$(svc_key "$s"); svc_exists "$k" && ! svc_running "$k" && report "required service $k is not running after the upgrade - service $k start"; done
+    fi
+  fi
+  if [[ ${PKG_AUDIT,,} != no ]]; then
+    aud=$(pkg audit -F 2>&1)
+    mapfile -t vul < <(pkg_audit_parse <<<"$aud")
+    if (( ${#vul[@]} )); then
+      for p in "${vul[@]}"; do report "package with a known vulnerability: $p (pkg audit; upgrade it, or delete it if the README does not need it)"; done
+    elif grep -q 'is vulnerable' <<<"$aud"; then report "pkg audit reports vulnerabilities - see the log"; printf '%s\n' "$aud" >>"$CP_LOG"
+    elif grep -qiE 'unable|fail|error' <<<"$aud"; then report "pkg audit -F could not fetch the vulnerability database (network?)"
+    else ok "pkg audit: no installed package has a known vulnerability"; fi
+  fi
+fi
+cp_done

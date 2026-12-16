@@ -412,6 +412,7 @@ _path_spellings() { # path -> SPELLINGS array (the path and its real path)
 # Every file any installed package (pkgbase FreeBSD-* packages included) registered. Call directly, not in $(...).
 is_pkg_file() {
   local l c
+  [[ -n ${1:-} ]] || return 1
   if (( ! _PKG_LOADED )); then
     local t; t=$(mktemp)
     pkg query -a '%Fp' >"$t" 2>/dev/null
@@ -420,7 +421,7 @@ is_pkg_file() {
     _PKG_LOADED=1
   fi
   _path_spellings "$1"
-  for c in "${SPELLINGS[@]}"; do [[ -n ${_PKG_FILES[$c]:-} ]] && return 0; done
+  for c in "${SPELLINGS[@]}"; do [[ -n $c && -n ${_PKG_FILES[$c]:-} ]] && return 0; done
   return 1
 }
 pkg_strip_version() { sed -E 's/-[^-]+$//'; }           # "bash-5.2.37" -> "bash"

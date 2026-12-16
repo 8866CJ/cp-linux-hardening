@@ -1,0 +1,114 @@
+#!/usr/bin/env bash
+# freebsd/lib/persist.sh - pure text helpers for 100-persistence.sh and 110-apps-desktop.sh (no system commands, so
+# the offline tests can feed them sample files). Sourced after lib/common.sh.
+# The regexes are POSIX ERE without \b (FreeBSD's grep and awk do not all understand it).
+
+[[ -n "${CP_BSD_PERSIST_LOADED:-}" ]] && return 0
+CP_BSD_PERSIST_LOADED=1
+
+_W='(^|[^[:alnum:]_.-])'   # word start
+# Lines that start a listener or a reverse shell: removed by the fixes (only from non-comment text).
+BACKDOOR_RE="${_W}(nc|ncat|netcat|nc\.openbsd|nc\.traditional)[[:space:]][^#|;&]*-[a-zA-Z]*[lec]|${_W}socat[[:space:]][^#]*(LISTEN|EXEC:|SYSTEM:)|/dev/(tcp|udp)/|${_W}(ba|z|k|c|tc)?sh[[:space:]]+-i[[:space:]]*[>&<]|${_W}(python[0-9.]*|perl|ruby|php[0-9.]*)[[:space:]][^#]*(socket|pty\.spawn|fsockopen|TCPSocket)|mkfifo[^#]*(nc|sh)[[:space:]]"
+# Suspicious but not certain: reported only.
+SUS_RE="${_W}(nc|ncat|netcat|socat)([[:space:]]|$)|${_W}(curl|wget|fetch)[[:space:]][^|#]*\|[[:space:]]*(ba)?sh|base64[[:space:]]+(-d|--decode)|${_W}b64decode|chmod[[:space:]]+[0-7]*[4-7][0-7]{3}[[:space:]]|chmod[[:space:]]+u?\+s|LD_PRELOAD|msfvenom|meterpreter|backdoor|keylog|${_W}(python[0-9.]*|perl)[[:space:]]+-[ce][[:space:]]"
+# Programs whose listening socket means a shell or interpreter is waiting for connections.
+LISTENER_PROG_RE='^(nc|ncat|netcat|nc\.[a-z]+|socat|sh|bash|dash|zsh|ksh|csh|tcsh|python[0-9.]*|perl[0-9.]*|ruby[0-9.]*|php[0-9.]*|node|lua[0-9.]*|tclsh[0-9.]*)$'
+
+backdoor_lines() { # file -> "lineno:text" of active lines matching BACKDOOR_RE
+  grep -nE "^[^#]*(${BACKDOOR_RE})" "$1" 2>/dev/null
+}
+strip_backdoor_stream() { # file -> stdout without the active backdoor lines
+  grep -vE "^[^#]*(${BACKDOOR_RE})" "$1"
+  return 0
+}
+has_active_lines() { # file: 0 if any line is not blank, a comment or a shebang
+  grep -Eqv '^[[:space:]]*(#|$)' "$1" 2>/dev/null
+}
+lines_naming() { # file needle -> active lines that contain the fixed string
+  grep -nF -- "$2" "$1" 2>/dev/null | grep -Ev '^[0-9]+:[[:space:]]*#'
+}
+
+# kld_list without one module ("linux64 if_tap.ko /boot/modules/x.ko" minus if_tap -> "linux64 /boot/modules/x.ko")
+kld_list_without() { # list module
+  local m out=() w b
+  for w in $1; do
+    b=${w##*/}; b=${b%.ko}
+    [[ $b == "$2" ]] || out+=("$w")
+  done
+  echo "${out[*]}"
+}
+
+# ---------- INI-style files (my.cnf, smb4.conf, lightdm.conf) ----------
+# ini_get file section key -> value of the last active "key = value" in [section] (section match ignores case)
+ini_get() {
+  awk -v s="$2" -v k="$3" '
+    function trim(x) { gsub(/^[ \t]+|[ \t]+$/, "", x); return x }
+    /^[ \t]*\[/ { t = $0; sub(/^[ \t]*\[/, "", t); sub(/\].*$/, "", t); in_s = (tolower(t) == tolower(s)); next }
+    /^[ \t]*[#;]/ { next }
+    in_s { n = index($0, "="); kk = n ? substr($0, 1, n - 1) : $0; if (tolower(trim(kk)) == tolower(k)) v = n ? trim(substr($0, n + 1)) : "true" }
+    END { print v }' "$1"
+}
+# ini_set_stream file section key value [sep] -> stdout. Replaces the key (active, or the first commented copy) in
+# the section, adds it at the end of the section, or adds the section at the end of the file. sep defaults to "=".
+ini_set_stream() {
+  awk -v s="$2" -v k="$3" -v v="$4" -v sep="${5:-=}" '
+    function trim(x) { gsub(/^[ \t]+|[ \t]+$/, "", x); return x }
+    function keyof(line,   n, kk) { kk = line; sub(/^[ \t]*[#;]?[ \t]*/, "", kk); n = index(kk, "="); if (n) kk = substr(kk, 1, n - 1); return tolower(trim(kk)) }
+    function flush_section() { if (in_s && !done) { for (i = 1; i <= nb; i++) print blank[i]; print k sep v; done = 1; nb = 0 } }
+    /^[ \t]*\[/ {
+      t = $0; sub(/^[ \t]*\[/, "", t); sub(/\].*$/, "", t)
+      if (in_s && !done) { print k sep v; done = 1 }
+      for (i = 1; i <= nb; i++) print blank[i]; nb = 0
+      in_s = (tolower(t) == tolower(s)); if (in_s) seen = 1
+      print; next
+    }
+    in_s && /^[ \t]*$/ { blank[++nb] = $0; next }
+    { for (i = 1; i <= nb; i++) print blank[i]; nb = 0 }
+    in_s && $0 !~ /^[ \t]*[#;]/ && index($0, "=") && keyof($0) == tolower(k) { if (!done) { print k sep v; done = 1 } next }
+    in_s && !done && $0 ~ /^[ \t]*[#;]/ && index($0, "=") && keyof($0) == tolower(k) { print k sep v; done = 1; next }
+    { print }
+    END {
+      if (in_s && !done) { print k sep v; done = 1 }
+      for (i = 1; i <= nb; i++) print blank[i]
+      if (!done) { print ""; print "[" s "]"; print k sep v }
+    }' "$1"
+}
+
+# ---------- flat "key = value" / "key value" files (php.ini outside sections, vsftpd.conf, nginx, httpd.conf) ----------
+flat_get() { # file key -> last active value ("key=value", "key = value" or "Key value"; case-insensitive key)
+  awk -v k="$2" '
+    /^[ \t]*[#;]/ { next }
+    { line = $0; sub(/^[ \t]+/, "", line); n = split(line, a, /[ \t]*=[ \t]*|[ \t]+/); if (tolower(a[1]) == tolower(k)) { v = a[2]; sub(/;$/, "", v); sub(/^"/, "", v); sub(/"$/, "", v) } }
+    END { print v }' "$1" 2>/dev/null
+}
+# flat_set_stream file key newline-text -> stdout: every active line for key becomes newline-text (once); the first
+# commented copy is used if there is no active one; otherwise the text is appended.
+flat_set_stream() {
+  awk -v k="$2" -v nl="$3" '
+    function keyof(line,   a) { sub(/^[ \t]*[#;]?[ \t]*/, "", line); split(line, a, /[ \t]*=[ \t]*|[ \t]+/); return tolower(a[1]) }
+    { lines[NR] = $0; if ($0 !~ /^[ \t]*[#;]/ && keyof($0) == tolower(k)) active = 1 }
+    END {
+      for (i = 1; i <= NR; i++) {
+        l = lines[i]; c = (l ~ /^[ \t]*[#;]/)
+        if (keyof(l) == tolower(k) && ((!c && active) || (c && !active && !done))) { if (!done) { print nl; done = 1 } continue }
+        print l
+      }
+      if (!done) print nl
+    }' "$1"
+}
+
+# nginx: is "server_tokens off;" set in the http block or anywhere active?
+nginx_tokens_off() { grep -Eq '^[[:space:]]*server_tokens[[:space:]]+off[[:space:]]*;' "$1" 2>/dev/null; }
+# nginx: every active server_tokens becomes "off"; if there is none, "server_tokens off;" goes after "http {".
+nginx_tokens_stream() {
+  awk '
+    { l[NR] = $0; if ($0 !~ /^[ \t]*#/ && $0 ~ /(^|[ \t;{])server_tokens[ \t]/) have = 1 }
+    END {
+      for (i = 1; i <= NR; i++) {
+        x = l[i]
+        if (have && x !~ /^[ \t]*#/) gsub(/server_tokens[ \t]+[^;]*;/, "server_tokens off;", x)
+        print x
+        if (!have && !added && x ~ /^[ \t]*http[ \t]*\{/) { print "    server_tokens off;"; added = 1 }
+      }
+    }' "$1"
+}
