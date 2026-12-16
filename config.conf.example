@@ -78,6 +78,8 @@ SUDOERS_FIX="yes"
 SUID_FIX="yes"
 # A listener started by a systemd unit no package installed: stop, disable and delete the unit and its timer.
 PERSIST_UNIT_FIX="yes"
+# Delete small text files in home directories that list passwords (name says pass/login/cred; 2+ credential lines). A copy is kept in the backup folder.
+CRED_FILES_FIX="yes"
 
 # ---- Display manager ----
 # GDM: [security] AllowRoot=false, [xdmcp] Enable=false, root refused in every /etc/pam.d/gdm-* file.

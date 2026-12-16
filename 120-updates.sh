@@ -72,7 +72,10 @@ else
     info "running apt-get full-upgrade, keeping your current config files (--force-confold)..."
     DEBIAN_FRONTEND=noninteractive apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold full-upgrade 2>&1 | tee -a "$CP_LOG" | grep -E '^(Setting up|E:|W:)'
     if (( PIPESTATUS[0] == 0 )); then changed "installed $n package update(s)"; else err "apt-get full-upgrade failed (see log)"; fi
-    command -v sshd >/dev/null && { sshd -t 2>>"$CP_LOG" || err "sshd -t fails after the upgrade - check /etc/ssh/sshd_config"; }
+    # Only matters when SSH is meant to run (a disabled or removed sshd may have no host keys).
+    if command -v sshd >/dev/null && { is_protected_service ssh || systemctl is-enabled --quiet ssh 2>/dev/null; }; then
+      sshd -t 2>>"$CP_LOG" || err "sshd -t fails after the upgrade - check /etc/ssh/sshd_config"
+    fi
   fi
 fi
 if command -v snap >/dev/null; then

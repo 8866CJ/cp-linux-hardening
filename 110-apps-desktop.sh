@@ -70,12 +70,18 @@ PY
   done
   for P in /etc/pam.d/gdm-*; do
     [[ -f $P ]] || continue
+    # Files with no auth line of their own (only @include, or smartcard stacks the validator cannot place a line in)
+    # are left alone: GDM's password, autologin and fingerprint logins are the ones a root login goes through.
+    if ! grep -Eq '^[[:space:]]*auth[[:space:]]' "$P"; then info "$(basename "$P"): no auth line of its own - left alone"; continue; fi
     if grep -Eq '^[[:space:]]*auth[[:space:]]+(required|requisite)[[:space:]]+pam_succeed_if\.so[[:space:]]+user[[:space:]]+!=[[:space:]]+root' "$P"; then
       ok "$(basename "$P"): root is refused"
     elif grep -Eq '^[[:space:]]*#[[:space:]]*auth[[:space:]]+required[[:space:]]+pam_succeed_if\.so[[:space:]]+user[[:space:]]+!=[[:space:]]+root' "$P"; then
       fix "$(basename "$P"): uncomment the pam_succeed_if 'user != root' line" safe_sed "$P" pam_sane 's/^[[:space:]]*#[[:space:]]*(auth[[:space:]]+required[[:space:]]+pam_succeed_if\.so[[:space:]]+user[[:space:]]+!=[[:space:]]+root.*)/\1/'
     else
-      fix "$(basename "$P"): add 'auth required pam_succeed_if.so user != root quiet_success' as the first auth line" safe_sed "$P" pam_sane '0,/^[[:space:]]*auth[[:space:]]/s//auth\trequired\tpam_succeed_if.so user != root quiet_success\n&/'
+      msg="$(basename "$P"): add 'auth required pam_succeed_if.so user != root quiet_success' as the first auth line"
+      if ! is_apply; then would "$msg"
+      elif safe_sed "$P" pam_sane '0,/^[[:space:]]*auth[[:space:]]/s//auth\trequired\tpam_succeed_if.so user != root quiet_success\n&/' >>"$CP_LOG" 2>&1; then changed "$msg"
+      else info "$(basename "$P"): the root-refusal line could not be added (the PAM check rejects this stack) - left alone"; fi
     fi
   done
 fi
@@ -281,7 +287,32 @@ if [[ -d /etc/apache2 ]] && command -v apache2ctl >/dev/null && is_protected_ser
     fix "apache2: set ${ap_todo[*]} to ${AP_WANT[ServerTokens]}/${AP_WANT[ServerSignature]}/${AP_WANT[TraceEnable]}, configtest, reload, check the site (rolled back on failure)" ap_apply "${ap_todo[@]}"
   elif (( ${#ap_todo[@]} )); then report "apache2: ${ap_todo[*]} not hardened (APACHE_HARDEN=no)"; fi
 fi
-[[ -d /etc/apache2 ]] && is_protected_service apache2 && grep -rnE '^[[:space:]]*Options.*\bIndexes\b' /etc/apache2/apache2.conf /etc/apache2/sites-enabled 2>/dev/null | while IFS= read -r l; do info "apache2 directory listing enabled: $l"; done
+# Directory listing: "Indexes" on an active Options line (apache2.conf, enabled sites and confs). Removed with the
+# same configtest + site check + rollback as above. A State-round style check; option APACHE_HARDEN.
+if [[ -d /etc/apache2 ]] && command -v apache2ctl >/dev/null && is_protected_service apache2; then
+  mapfile -t idx < <(grep -rlE '^[[:space:]]*Options[^#]*([[:space:]]|\+)Indexes\b' /etc/apache2/apache2.conf /etc/apache2/sites-enabled /etc/apache2/conf-enabled 2>/dev/null | while IFS= read -r f; do readlink -f "$f"; done | sort -u)
+  ap_noindex() {
+    local f before after
+    before=$(ap_http)
+    for f in "$@"; do
+      backup_file "$f"
+      # "Options Indexes FollowSymLinks" -> "Options FollowSymLinks"; "+Indexes" -> "-Indexes"; a bare "Options" -> "Options None"
+      sed -E -i '/^[[:space:]]*Options[[:space:]]/ { s/[[:space:]]\+Indexes\b/ -Indexes/g; s/([[:space:]])Indexes\b[[:space:]]*/\1/g; s/^([[:space:]]*Options)[[:space:]]*$/\1 None/ }' "$f"
+    done
+    if apache2ctl configtest 2>&1 && systemctl reload apache2 && sleep 1 && systemctl is-active --quiet apache2; then
+      after=$(ap_http)
+      if ! { [[ $before != 000 && ${before:0:1} != 5 ]] && [[ $after == 000 || ${after:0:1} == 5 ]]; }; then echo "site check: HTTP $before before, $after after"; return 0; fi
+      echo "the site answered $before before and $after after; restoring"
+    else echo "apache2 configtest or reload failed; restoring"; fi
+    for f in "$@"; do [[ -e "$CP_BACKUP$f" ]] && cp -a "$CP_BACKUP$f" "$f"; done
+    systemctl reload apache2; return 1
+  }
+  if (( ${#idx[@]} )) && [[ ${APACHE_HARDEN,,} != no ]]; then
+    for f in "${idx[@]}"; do grep -nE '^[[:space:]]*Options[^#]*Indexes' "$f" | sed "s|^|      $f:|" | tee -a "$CP_LOG"; done
+    fix "apache2: turn off directory listing (Indexes) in ${idx[*]}, configtest, reload, check the site" ap_noindex "${idx[@]}"
+  elif (( ${#idx[@]} )); then report "apache2 directory listing is on in: ${idx[*]} (APACHE_HARDEN=no)"
+  else ok "apache2: no directory listing"; fi
+fi
 # Postfix: mynetworks lists the clients Postfix relays mail for without authentication. 0.0.0.0/0 (or any network
 # wider than the loopback and the README's own LAN) makes it an open relay. Postfix's own default is the loopback.
 if command -v postconf >/dev/null && [[ -f /etc/postfix/main.cf ]]; then

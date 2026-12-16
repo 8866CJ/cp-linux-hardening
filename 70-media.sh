@@ -15,12 +15,17 @@ kept_path() { local k; for k in "${MEDIA_KEEP_PATHS[@]}"; do [[ $1 == "$k" || $1
 # ---------- audio and video ----------
 section "Audio and video files"
 name_expr "${AV_EXT[@]}"
-mapfile -d '' -t AV < <(find /home /root /srv /var/www /opt /tmp /var/tmp /media /mnt -xdev "${PRUNE[@]}" -type f \( "${NAME_EXPR[@]}" \) -print0 2>/dev/null)
+mapfile -d '' -t AV < <(find /home /root /srv /var/www /opt /tmp /var/tmp /media /mnt /usr/local /usr/share -xdev "${PRUNE[@]}" -type f \( "${NAME_EXPR[@]}" \) -print0 2>/dev/null)
 declare -A BYDIR=()
 for f in "${AV[@]}"; do
   is_protected_path "$f" && continue
+  case $f in /usr/*|/opt/*) is_pkg_file "$f" && continue ;; esac   # system sounds and app media from packages
   d=$(dirname "$f"); BYDIR[$d]+="$f"$'\n'
 done
+# Outside /home, media is deleted only in places where nothing legitimate keeps it and no package owns it: hidden
+# directories, /root, /tmp, /var/tmp, /usr/local, /usr/share (a planted file under /usr/local/share/fonts/.thumbs
+# scored on a practice image). /opt, /srv and MEDIA_KEEP_PATHS stay report-only.
+hiding_place() { case $1 in */.*|/root|/root/*|/tmp|/tmp/*|/var/tmp|/var/tmp/*|/usr/local/*|/usr/share/*) return 0 ;; esac; return 1; }
 (( ${#BYDIR[@]} )) || ok "no audio or video files found in home, service or temp directories"
 for d in "${!BYDIR[@]}"; do
   mapfile -t files < <(printf '%s' "${BYDIR[$d]}")
@@ -30,7 +35,7 @@ for d in "${!BYDIR[@]}"; do
     report "$n media file(s) in $d - under MEDIA_KEEP_PATHS, never deleted here (deleting service content was a penalty in two keys)"
   elif [[ $d == */.local/share/Trash/* ]]; then
     report "$n media file(s) in the Trash at $d - a forensics question may need them; empty the Trash by hand afterwards"
-  elif [[ $d != /home/* ]]; then
+  elif [[ $d != /home/* ]] && ! hiding_place "$d"; then
     report "$n media file(s) in $d - outside /home, so not deleted automatically; decide by hand"
   elif ! is_apply; then
     would "delete $n audio/video file(s) in $d (you will be asked per directory)"
@@ -43,6 +48,30 @@ for d in "${!BYDIR[@]}"; do
     fix "delete $n audio/video file(s) in $d" rm -f -- "${files[@]}"
   fi
 done
+
+# ---------- plaintext credential lists ----------
+# A small text file in a home directory whose name says passwords/logins/credentials and whose content has
+# "password: ..." style lines or user:password pairs. Scored as "removed plaintext password list" on practice images.
+section "Plaintext password lists in home directories"
+ncred=0
+while IFS= read -r -d '' f; do
+  is_protected_path "$f" && continue
+  kept_path "$(dirname "$f")" && continue
+  file -b --mime-type "$f" 2>/dev/null | grep -q '^text/' || continue
+  hits=$(grep -ciE '(pass(word|wd)?|pwd|pin|login)[[:space:]]*[:=]|^[[:space:]]*[A-Za-z0-9._@-]+[[:space:]]*[:|,][[:space:]]*[^[:space:]]{6,}[[:space:]]*$' "$f" 2>/dev/null)
+  (( hits >= 2 )) || continue
+  ncred=$((ncred+1))
+  sed -n '1,4p' "$f" | sed -E 's/([:=|,][[:space:]]*)[^[:space:]]+/\1*****/' | sed "s|^|      $f: |" | tee -a "$CP_LOG"
+  if [[ ${CRED_FILES_FIX,,} == no ]]; then report "plaintext password list: $f ($hits credential lines)"
+  elif ! is_apply; then would "delete plaintext password list $f ($hits credential lines)"
+  else
+    forensics_gate "delete password list $f" || continue
+    backup_file "$f"
+    fix "delete plaintext password list $f ($hits credential lines; a copy is in the backup folder)" rm -f -- "$f"
+  fi
+done < <(find /home /root -xdev \( -path '*/.cache' -o -path '*/.mozilla' -o -path '*/.config/google-chrome' -o -path '*/.config/chromium' -o -path '*/.thunderbird' -o -path '*/snap' \) -prune -o \
+          -type f -size -64k \( -iname '*pass*' -o -iname '*login*' -o -iname '*cred*' -o -iname '*secret*' -o -iname '*account*' \) ! -iname '*.so*' ! -iname '*.py' ! -iname '*.sh' -print0 2>/dev/null)
+(( ncred )) || ok "no plaintext password lists found in home directories"
 
 # ---------- images ----------
 section "Images in home directories (report only: wallpapers and work files are normal)"

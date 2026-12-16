@@ -13,7 +13,7 @@ HACKING=(wireshark 'wireshark-*' tshark ophcrack 'ophcrack-*' doona xprobe netca
          yersinia reaver pixiewps crunch cewl metasploit-framework nbtscan masscan hping3 rfdump wifite
          bettercap beef-xss burpsuite dirb gobuster wfuzz responder driftnet sslstrip weevely chntpw
          cmospwd 'bruteforce-*' mdk3 mdk4 arp-scan netdiscover armitage 'proxychains*' tor
-         torbrowser-launcher logkeys cupp cupp3 hunt sipcrack sniffit
+         torbrowser-launcher logkeys cupp cupp3 hunt sipcrack sniffit netcat-openbsd netcat ncat
          ophcrack-cli rainbowcrack 'thc-*' netsniff-ng ettercap-common)
 GAMES=(aisleriot zangband
        gnome-mines gnome-sudoku gnome-mahjongg gnome-chess gnome-robots gnome-tetravex gnome-klotski
