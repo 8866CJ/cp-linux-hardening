@@ -8,6 +8,11 @@ on:
         description: "run the mutation measurement (slow; runs the old test, which touches machine state, on the runner)"
         type: boolean
         default: false
+      tests:
+        description: "which tests the mutation run uses: old, new or both"
+        type: choice
+        options: [both, old, new]
+        default: both
 permissions:
   contents: read
 
@@ -78,7 +83,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        tests: [old, new]
+        tests: ${{ fromJSON(inputs.tests == 'both' && '["old","new"]' || format('["{0}"]', inputs.tests)) }}
     steps:
       - uses: actions/checkout@v4
       - run: Install-Module Pester -RequiredVersion 5.7.1 -Force -Scope CurrentUser -SkipPublisherCheck

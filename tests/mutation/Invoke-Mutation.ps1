@@ -70,8 +70,9 @@ $ctl = @()
 if ($Tests -in 'new', 'both') { $ctl += , @('-NoProfile', '-File', (Join-Path $root 'tests\Run-Pester.ps1'), '-Path', (Join-Path $root 'tests\pester'), '-Toolkit', $Toolkit) }
 if ($Tests -in 'old', 'both') { $ctl += , @('-NoProfile', '-File', (Join-Path $root 'windows\tests\Test-AuditPreview.ps1'), '-Toolkit', $Toolkit) }
 foreach ($c in $ctl) {
-    $p = Start-Process pwsh -ArgumentList @($c | ForEach-Object { '"' + $_ + '"' }) -PassThru -WindowStyle Hidden -RedirectStandardOutput ([IO.Path]::GetTempFileName()) -RedirectStandardError ([IO.Path]::GetTempFileName())
-    if (-not $p.WaitForExit(600000) -or $p.ExitCode -ne 0) { throw "control run failed on the unmutated toolkit: $($c -join ' ')" }
+    $so = [IO.Path]::GetTempFileName(); $se = [IO.Path]::GetTempFileName()
+    $p = Start-Process pwsh -ArgumentList @($c | ForEach-Object { '"' + $_ + '"' }) -PassThru -WindowStyle Hidden -RedirectStandardOutput $so -RedirectStandardError $se
+    if (-not $p.WaitForExit(600000) -or $p.ExitCode -ne 0) { throw "control run failed on the unmutated toolkit: $($c -join ' ')`n$((Get-Content $so -Tail 25) -join "`n")`n$((Get-Content $se -Tail 25) -join "`n")" }
 }
 $rng = [Random]::new($Seed)
 $pick = @($mutants | Sort-Object { $rng.Next() } | Select-Object -First $Sample)
