@@ -8,6 +8,10 @@ Nothing pending on main.
 
 ## History
 
+### 2026-12-17
+
+- Linux: an account with a blank shadow password is locked (`passwd -l`), not only reported. An easy image stayed short of full marks because the script noticed the blank password and left it.
+
 ### 2026-12-16
 
 - Windows (CyberPatriot-Toolkit): the Group Policy file cleanup keeps a Defender exclusion for the scoring engine (CyberPatriot, CCSClient, Bluefire) instead of removing every policy exclusion. Finding F-WIN-POLEXCL from the independent test suite.

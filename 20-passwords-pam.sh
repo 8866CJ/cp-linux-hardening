@@ -219,7 +219,11 @@ else
 fi
 while IFS=: read -r u h _; do
   [[ $u == root ]] && continue
-  [[ -z $h ]] && report "$u has an EMPTY password - add it to SET_PASSWORDS, or delete the account if unauthorized"
+  [[ -z $h ]] || continue
+  if is_self "$u"; then info "$u (you) has an EMPTY password - the README says you need not change it"; continue; fi
+  # A blank shadow field is a password of nothing. Locking it is the fix; reporting it left an easy image short of full marks.
+  backup_file /etc/shadow
+  fix "lock $u: its password is blank (passwd -l $u)" passwd -l "$u"
 done </etc/shadow
 
 # ---------- per-user maximum age ----------
