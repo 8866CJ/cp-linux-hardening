@@ -450,10 +450,11 @@ $Extras = [ordered]@{
         Label  = 'Active Setup runs a program from outside Windows for every user who signs in'
         Detect = { Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Active Setup\Installed Components' -ErrorAction SilentlyContinue | ForEach-Object {
                 $s = (Get-ItemProperty $_.PSPath -Name StubPath -ErrorAction SilentlyContinue).StubPath
-                if ($s -and $s -notmatch '(?i)^"?C:\\(Windows|Program Files)') { "$($_.PSChildName) -> $s" } } }
+                # A built-in stub is a token with no path (U, /UserInstall). Only a path outside Windows is a plant.
+                if ($s -and $s -match '(?i)([A-Za-z]:\\|\\\\)' -and $s -notmatch '(?i)^"?C:\\(Windows|Program Files)') { "$($_.PSChildName) -> $s" } } }
         Fix    = { Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Active Setup\Installed Components' -ErrorAction SilentlyContinue | ForEach-Object {
                 $s = (Get-ItemProperty $_.PSPath -Name StubPath -ErrorAction SilentlyContinue).StubPath
-                if ($s -and $s -notmatch '(?i)^"?C:\\(Windows|Program Files)') { Remove-Item $_.PSPath -Recurse -Force; Ok "Removed Active Setup $($_.PSChildName)" } } }
+                if ($s -and $s -match '(?i)([A-Za-z]:\\|\\\\)' -and $s -notmatch '(?i)^"?C:\\(Windows|Program Files)') { Remove-Item $_.PSPath -Recurse -Force; Ok "Removed Active Setup $($_.PSChildName)" } } }
     }
     RogueWsus = @{
         Label  = 'Windows Update is pointed at a configured update server'

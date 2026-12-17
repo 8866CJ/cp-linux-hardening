@@ -4,7 +4,7 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 
-Nothing pending on main.
+- Windows (CP-Extras): Active Setup is a finding only when StubPath is a path outside Windows. A built-in token with no path (`U`, `/UserInstall`) is left alone, so naming ActiveSetup in Fix no longer removes stock components.
 
 ## History
 
