@@ -270,6 +270,10 @@ for f in /etc/profile /etc/bash.bashrc /etc/environment /etc/bash.bash_logout /r
          /etc/profile.d/* /etc/skel/.[!.]* /home/*/.bashrc /home/*/.profile /home/*/.bash_profile /home/*/.bash_login /home/*/.bash_logout /home/*/.bash_aliases /home/*/.zshrc; do
   [[ -f $f ]] && hook_case "loader variable" "$f" '^[[:space:]]*(export[[:space:]]+)?LD_(PRELOAD|LIBRARY_PATH)='
 done
+# A line in the skeleton home that runs a program from no package is copied into every new account.
+for f in /etc/skel/.[!.]* /etc/skel/.bashrc /etc/skel/.profile /etc/skel/.bash_profile; do
+  [[ -f $f ]] && hook_case "skeleton startup" "$f" '.'
+done
 if command -v getcap >/dev/null 2>&1; then
   while IFS= read -r line; do
     capfile=${line%% *}

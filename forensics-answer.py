@@ -11,7 +11,8 @@ Nothing else on the system is changed. Run as root:  sudo python3 -I forensics-a
 A question it cannot classify, or with no single answer, is left blank and listed for a human.
 Works on Linux (ss, dpkg, journalctl) and FreeBSD (sockstat, pkg which, /var/cron/tabs, bzip2/xz/zstd-rotated logs).
 """
-import base64, binascii, codecs, glob, grp, hashlib, os, pwd, re, shutil, subprocess, sys, time
+import base64, binascii, codecs, glob, grp, gzip, hashlib, os, pwd, re, shutil, subprocess, sys, time
+from urllib.parse import unquote
 
 APPLY = "--apply" in sys.argv
 FILES = [a for a in sys.argv[1:] if not a.startswith("--")]
@@ -640,7 +641,126 @@ def s_cron_user(q):
     return sorted(users), "crontabs with a listener or shell"
 
 
+def s_browser_upload(q):
+    """Host a browser history uploaded a file to. One host, the one whose URL looks like an upload."""
+    urls = []
+    for h in home_dirs():
+        for db in glob.glob(h + "/.config/google-chrome/*/History") + glob.glob(h + "/.config/chromium/*/History") \
+                + glob.glob(h + "/.config/microsoft-edge/*/History") + glob.glob(h + "/.mozilla/firefox/*/places.sqlite"):
+            sql = "select url from moz_places" if db.endswith("places.sqlite") else "select url from urls"
+            urls += sh(["sqlite3", db, sql], 30).splitlines()
+    hosts = []
+    for u in urls:
+        if not re.search(r"upload|share|transfer|/files", u, re.I):
+            continue
+        m = HOST_RE.search(u)
+        if m and not IGNORE_HOSTS.search(m.group(1)):
+            hosts.append(m.group(1).lower())
+    hosts = sorted(set(hosts))
+    if len(hosts) == 1:
+        return hosts, "browser history URL that uploads a file"
+    return hosts, "browser history upload hosts " + ", ".join(hosts[:6])
+
+
+def s_autostart_host(q):
+    """Host name inside a desktop autostart command, including one that is base64 or hex."""
+    files = glob.glob("/etc/xdg/autostart/*") + glob.glob("/etc/skel/.config/autostart/*")
+    for h in home_dirs():
+        files += glob.glob(h + "/.config/autostart/*")
+    found = []
+    for f in files:
+        try:
+            t = open(f, errors="replace").read()
+        except OSError:
+            continue
+        blobs = [t] + re.findall(r"[A-Za-z0-9+/]{16,}={0,2}", t)
+        for b in blobs:
+            texts = [b]
+            texts += [d for _, d in decode_candidates(b)]
+            for text in texts:
+                for host in HOST_RE.findall(text):
+                    if not IGNORE_HOSTS.search(host):
+                        found.append(host.lower())
+    found = sorted(set(found))
+    if len(found) == 1:
+        return found, "host named by an autostart command"
+    return found, "autostart hosts " + ", ".join(found[:6])
+
+
+def s_bank(q):
+    """A sort code and account number written in a local mail folder or its attachment."""
+    rx = re.compile(r"\b(\d{2}-\d{2}-\d{2})\s+(\d{6,10})\b")
+    files = []
+    for h in home_dirs():
+        files += glob.glob(os.path.join(h, ".thunderbird", "**", "*"), recursive=True)
+        files += glob.glob(os.path.join(h, ".icedove", "**", "*"), recursive=True)
+    found = []
+    for f in files:
+        if not os.path.isfile(f) or f.endswith(".msf"):
+            continue
+        try:
+            t = open(f, errors="replace").read(2_000_000)
+        except OSError:
+            continue
+        for m in rx.finditer(t):
+            found.append(f"{m.group(1)} {m.group(2)}")
+    found = sorted(set(found))
+    if len(found) == 1:
+        return found, "sort code and account number in local mail"
+    return found, "bank numbers in local mail"
+
+
+def s_apt_hist(q):
+    """Package installed, in the apt history, by an account that is not on the README lists."""
+    auth = authorized_users()
+    rotated = bool(re.search(r"older|compressed|rotated|archived", q, re.I))
+    pkgs = []
+    for p in sorted(glob.glob("/var/log/apt/history.log*")):
+        if rotated and p.endswith("history.log"):
+            continue
+        try:
+            t = gzip.open(p, "rt", errors="replace").read() if p.endswith(".gz") else open(p, errors="replace").read()
+        except OSError:
+            continue
+        for block in t.split("Start-Date:"):
+            m = re.search(r"Requested-By:\s*\S+\s+\(([^)]+)\)", block)
+            user = m.group(1) if m else ""
+            if not user or user in auth or user == "root":
+                continue
+            inst = re.search(r"^Install:\s*(.+)$", block, re.M)
+            if not inst:
+                continue
+            pkgs += re.findall(r"([A-Za-z0-9.+-]+):", inst.group(1))
+    pkgs = sorted(set(pkgs))
+    if len(pkgs) == 1:
+        return pkgs, "apt history install by an account that is not on the staff list"
+    return pkgs, "apt history packages installed by a non-staff account"
+
+
+def s_recent_media(q):
+    """File name a user opened from removable media, from the desktop recent-files list."""
+    names = []
+    for h in home_dirs():
+        for p in glob.glob(h + "/.local/share/recently-used.xbel") + glob.glob(h + "/.recently-used.xbel"):
+            try:
+                t = open(p, errors="replace").read()
+            except OSError:
+                continue
+            for href in re.findall(r'href="([^"]+)"', t):
+                if re.search(r"/media/|/mnt/|/run/media/", href, re.I):
+                    names.append(os.path.basename(unquote(href)))
+    names = sorted(set(names))
+    if len(names) == 1:
+        return names, "recently-used file opened from removable media"
+    return names, "recent files from removable media"
+
+
 KINDS = [
+    (r"file-sharing|uploaded|members list", s_browser_upload),
+    (r"desktop session|autostart|starts with every desktop", s_autostart_host),
+    (r"sort code|bank account", s_bank),
+    (r"history log.{0,80}package|package.{0,80}(installed|history)", s_apt_hist),
+    (r"recently opened|USB stick|removable", s_recent_media),
     (r"(note|comment|message|tag).{0,40}not (part of|in) the|extended attribute|xattr", s_xattr),
     (r"(replaced|trojan|modified).{0,80}hides?.{0,30}port|hides? one .{0,20}port", s_hidden_port),
     (r"history.{0,120}listen|listen.{0,80}history", s_history_port),
