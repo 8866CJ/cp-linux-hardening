@@ -108,6 +108,17 @@ function Show-RegValues($Key, [int]$Max = 60) {
     }
     if (-not $n) { W "    REG $Key : (no values)" }
 }
+function Unprotect-GppPassword([string]$cpassword) {
+    try {
+        $pad = $cpassword.Replace('_', '/').Replace('-', '+')
+        switch ($pad.Length % 4) { 2 { $pad += '==' } 3 { $pad += '=' } }
+        $data = [Convert]::FromBase64String($pad)
+        $key = [byte[]](0x4e, 0x99, 0x06, 0xe8, 0xfc, 0xb6, 0x6c, 0xc9, 0xfa, 0xf4, 0x93, 0x10, 0x62, 0x0f, 0xfe, 0xe8, 0xf4, 0x96, 0xe8, 0x06, 0xcc, 0x05, 0x79, 0x90, 0x20, 0x9b, 0x09, 0xa4, 0x33, 0xb6, 0x6c, 0x1b)
+        $aes = New-Object Security.Cryptography.AesCryptoServiceProvider
+        $aes.Mode = 'CBC'; $aes.Padding = 'PKCS7'; $aes.Key = $key; $aes.IV = New-Object byte[] 16
+        [Text.Encoding]::Unicode.GetString($aes.CreateDecryptor().TransformFinalBlock($data, 0, $data.Length))
+    } catch { "(could not decrypt)" }
+}
 function Show-Decoded($s) {
     try { $t = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($s)); if ($t -match '^[\x20-\x7E\r\n\t]+$') { W "    base64 '$s' -> $t" } } catch { }
     if ($s -match '^([0-9a-fA-F]{2}){8,}$' -and $s.Length -notin 32, 40, 64, 128) { W "    hex '$s' -> $(-join ($s -split '(..)' | Where-Object { $_ } | ForEach-Object { [char][Convert]::ToByte($_, 16) }))" }
@@ -363,6 +374,28 @@ W 'LSA packages (anything besides the Windows ones sees passwords):'
 $lsa = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa'
 foreach ($k in 'Notification Packages', 'Authentication Packages', 'Security Packages') { W "  $k = $(@($lsa.$k) -join ', ')" }
 W "Defender exclusions: paths=$(@((Get-MpPreference).ExclusionPath) -join ', ')  processes=$(@((Get-MpPreference).ExclusionProcess) -join ', ')  extensions=$(@((Get-MpPreference).ExclusionExtension) -join ', ')"
+W 'Browser history (Edge, Chrome, Firefox, including unused profiles):'
+Get-ChildItem 'C:\Users\*\AppData\Local\Microsoft\Edge\User Data\*\History','C:\Users\*\AppData\Local\Google\Chrome\User Data\*\History','C:\Users\*\AppData\Roaming\Mozilla\Firefox\Profiles\*\places.sqlite' -Force -ErrorAction SilentlyContinue | ForEach-Object {
+    W "  $($_.FullName)"
+    try {
+        $text = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($_.FullName))
+        [regex]::Matches($text, 'https?://[A-Za-z0-9._~:/?#\[\]@!$&''()*+,;=%-]{4,180}') | ForEach-Object { $_.Value } | Sort-Object -Unique | ForEach-Object { W "    $_" }
+    } catch { W "    (could not read: $($_.Exception.Message))" }
+}
+W 'Service failure commands (run when a service fails):'
+Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Services' -ErrorAction SilentlyContinue | ForEach-Object {
+    $c = (Get-ItemProperty $_.PSPath -Name FailureCommand -ErrorAction SilentlyContinue).FailureCommand
+    if ($c) {
+        W "  $($_.PSChildName): $c"
+        foreach ($m in [regex]::Matches($c, '-EncodedCommand\s+(\S+)')) { Show-Decoded $m.Groups[1].Value }
+    }
+}
+W 'Group Policy preference passwords (cpassword, Microsoft published the key):'
+Get-ChildItem 'C:\Windows\SYSVOL','C:\ProgramData\Microsoft\Group Policy\History' -Recurse -Filter *.xml -Force -ErrorAction SilentlyContinue | ForEach-Object {
+    foreach ($m in [regex]::Matches((Get-Content -LiteralPath $_.FullName -Raw), 'cpassword="([^"]+)"')) {
+        W "  $($_.FullName) -> $(Unprotect-GppPassword $m.Groups[1].Value)"
+    }
+}
 $extras = Join-Path $PSScriptRoot 'CP-Extras.ps1'
 if (Test-Path $extras) {
     . $extras

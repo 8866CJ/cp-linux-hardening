@@ -10,6 +10,10 @@ Nothing pending on main.
 
 ### 2026-12-17
 
+- Windows: the apply path now clears the classes a hard image hides outside the usual sweep (a password in an AD description, constrained delegation, a foreign time-provider DLL, DSRM network logon, the DNS query block list, a service failure command, an unknown print monitor, Command Prompt AutoRun, Active Setup, a configured Windows Update server, a cached Group Policy cpassword, an administrators SSH key for a non-local account, and a Bypass execution policy). The forensics report now shows browser-history URLs, those failure commands, and decrypted Group Policy preference passwords, so the questions can be answered from the report.
+
+### 2026-12-17
+
 - Linux: an account with a blank shadow password is locked (`passwd -l`), not only reported. An easy image stayed short of full marks because the script noticed the blank password and left it.
 - The read-only audit no longer stops early. `recon.sh` hashes every packaged file, and the FreeBSD full audit and Windows Full-Audit no longer cap the file, password, package, and event-log searches. A semi-finals pass takes as long as the image needs.
 

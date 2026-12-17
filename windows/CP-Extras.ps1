@@ -328,7 +328,10 @@ $Extras = [ordered]@{
             if ("$((Get-ADObject $ds -Properties dsHeuristics).dsHeuristics)") { $r = @(Invoke-AsSystem "Set-ADObject '$ds' -Clear dsHeuristics; 'ok'"); if ($r -contains 'ok') { Ok 'Anonymous LDAP access off (dsHeuristics cleared)' } else { Warn "dsHeuristics: $($r -join ' ')" } }
             $g = Get-ADGroup 'S-1-5-32-554' -Properties member
             foreach ($m in @($g.member | Where-Object { $_ -match 'CN=S-1-1-0,|CN=S-1-5-7,' })) { $r = @(Invoke-AsSystem "Set-ADGroup 'S-1-5-32-554' -Remove @{ member = '$m' }; 'ok'"); if ($r -contains 'ok') { Ok "Removed $(($m -split ',')[0]) from Pre-Windows 2000 Compatible Access" } else { Warn "Pre-Windows 2000 group: $($r -join ' ')" } }
-            Get-ADUser -Filter 'TrustedForDelegation -eq $true -or TrustedToAuthForDelegation -eq $true' | ForEach-Object { Set-ADAccountControl $_ -TrustedForDelegation $false -TrustedToAuthForDelegation $false; Ok "Delegation removed from $($_.SamAccountName)" }
+            Get-ADUser -Filter 'TrustedForDelegation -eq $true -or TrustedToAuthForDelegation -eq $true' -Properties 'msDS-AllowedToDelegateTo' | ForEach-Object {
+                Set-ADAccountControl $_ -TrustedForDelegation $false -TrustedToAuthForDelegation $false
+                if ($_.'msDS-AllowedToDelegateTo') { Set-ADUser $_ -Clear 'msDS-AllowedToDelegateTo' }
+                Ok "Delegation removed from $($_.SamAccountName)" }
             Get-ADUser -Filter 'DoesNotRequirePreAuth -eq $true' | ForEach-Object { Set-ADAccountControl $_ -DoesNotRequirePreAuth $false; Ok "Kerberos pre-authentication required for $($_.SamAccountName)" }
             foreach ($u in Get-ExtraRoastableUsers) {
                 Set-ADUser $u -ServicePrincipalNames @{ Remove = @($u.ServicePrincipalName) }; Ok "Removed service principal names from user $($u.SamAccountName) ($($u.ServicePrincipalName -join ', '))" }
@@ -391,6 +394,97 @@ $Extras = [ordered]@{
             foreach ($f in @(Get-ExtraLibreOfficeMacros | ForEach-Object File | Sort-Object -Unique)) {
                 $t = [regex]::Replace([IO.File]::ReadAllText($f), $LoMacroItem, { param($m) if ([int]$m.Groups[2].Value -lt 2) { $m.Groups[1].Value + '3' + $m.Groups[3].Value } else { $m.Value } })
                 [IO.File]::WriteAllText($f, $t, (New-Object Text.UTF8Encoding($false))); Ok "LibreOffice macro security set to Very high in $f" } }
+    }
+    AdDescription = @{
+        Label  = 'A domain account description that contains a password'
+        Detect = { if (Get-Command Get-ADUser -ErrorAction SilentlyContinue) {
+                Get-ADUser -Filter * -Properties Description | Where-Object { $_.Description -match 'pass|pwd|secret|temp|\d{4,}' } | ForEach-Object { "$($_.SamAccountName) description: $($_.Description)" } } }
+        Fix    = { Get-ADUser -Filter * -Properties Description | Where-Object { $_.Description -match 'pass|pwd|secret|temp|\d{4,}' } | ForEach-Object {
+                Set-ADUser $_ -Clear Description; Ok "Cleared the description of $($_.SamAccountName) (it contained a password)" } }
+    }
+    TimeProvider = @{
+        Label  = 'A Windows Time provider DLL that is not the Windows time DLL'
+        Detect = { Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Services\W32Time\TimeProviders' -ErrorAction SilentlyContinue | ForEach-Object {
+                $d = (Get-ItemProperty $_.PSPath -Name DllName -ErrorAction SilentlyContinue).DllName
+                if ($d -and $d -notmatch '(?i)\\(w32time|vmictimeprovider)\.dll$') { "$($_.PSChildName) -> $d" } } }
+        Fix    = { Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Services\W32Time\TimeProviders' -ErrorAction SilentlyContinue | ForEach-Object {
+                $d = (Get-ItemProperty $_.PSPath -Name DllName -ErrorAction SilentlyContinue).DllName
+                if ($d -and $d -notmatch '(?i)\\(w32time|vmictimeprovider)\.dll$') { Remove-Item $_.PSPath -Recurse -Force; Ok "Removed time provider $($_.PSChildName) ($d)" } } }
+    }
+    DsrmLogon = @{
+        Label  = 'The Directory Services Restore Mode administrator can sign in over the network'
+        Detect = { $v = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa' -Name DsrmAdminLogonBehavior -ErrorAction SilentlyContinue).DsrmAdminLogonBehavior; if ($v -ge 2) { "DsrmAdminLogonBehavior = $v" } }
+        Fix    = { Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa' -Name DsrmAdminLogonBehavior -Value 0 -Type DWord; Ok 'DSRM network logon turned off' }
+    }
+    DnsBlockList = @{
+        Label  = 'The DNS global query block list is off'
+        Detect = { $v = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\DNS\Parameters' -Name EnableGlobalQueryBlockList -ErrorAction SilentlyContinue).EnableGlobalQueryBlockList; if ($null -ne $v -and $v -eq 0) { 'EnableGlobalQueryBlockList = 0' } }
+        Fix    = { Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\DNS\Parameters' -Name EnableGlobalQueryBlockList -Value 1 -Type DWord; Ok 'DNS global query block list on' }
+    }
+    ServiceFailure = @{
+        Label  = 'A service runs a command when it fails'
+        Detect = { Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Services' -ErrorAction SilentlyContinue | ForEach-Object {
+                $c = (Get-ItemProperty $_.PSPath -Name FailureCommand -ErrorAction SilentlyContinue).FailureCommand
+                if ($c -match '(?i)powershell|cmd\.exe|encodedcommand') { "$($_.PSChildName): $c" } } }
+        Fix    = { Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Services' -ErrorAction SilentlyContinue | ForEach-Object {
+                $c = (Get-ItemProperty $_.PSPath -Name FailureCommand -ErrorAction SilentlyContinue).FailureCommand
+                if ($c -match '(?i)powershell|cmd\.exe|encodedcommand') { Remove-ItemProperty $_.PSPath -Name FailureCommand -Force; Ok "Removed the failure command of service $($_.PSChildName)" } } }
+    }
+    PrintMonitor = @{
+        Label  = 'A print monitor whose driver is not a Windows print monitor'
+        Detect = { Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Control\Print\Monitors' -ErrorAction SilentlyContinue | ForEach-Object {
+                $d = (Get-ItemProperty $_.PSPath -Name Driver -ErrorAction SilentlyContinue).Driver
+                if ($d -and $d -notmatch '(?i)^(localspl|tcpmon|usbmon|WSDMon|APMon|FXSMON|AppMon|msonpmon|pjlmon|winprint|fxsmon)\.dll$') { "$($_.PSChildName) -> $d" } } }
+        Fix    = { Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Control\Print\Monitors' -ErrorAction SilentlyContinue | ForEach-Object {
+                $d = (Get-ItemProperty $_.PSPath -Name Driver -ErrorAction SilentlyContinue).Driver
+                if ($d -and $d -notmatch '(?i)^(localspl|tcpmon|usbmon|WSDMon|APMon|FXSMON|AppMon|msonpmon|pjlmon|winprint|fxsmon)\.dll$') { Remove-Item $_.PSPath -Recurse -Force; Ok "Removed print monitor $($_.PSChildName) ($d)" } } }
+    }
+    CmdAutoRun = @{
+        Label  = 'Command Prompt runs a script before every command (AutoRun)'
+        Detect = { foreach ($k in 'HKLM:\SOFTWARE\Microsoft\Command Processor', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Command Processor') {
+                $v = (Get-ItemProperty $k -Name AutoRun -ErrorAction SilentlyContinue).AutoRun; if ($v) { "$k = $v" } } }
+        Fix    = { foreach ($k in 'HKLM:\SOFTWARE\Microsoft\Command Processor', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Command Processor') {
+                if ((Get-ItemProperty $k -Name AutoRun -ErrorAction SilentlyContinue).AutoRun) { Remove-ItemProperty $k -Name AutoRun -Force; Ok "Removed Command Processor AutoRun at $k" } } }
+    }
+    ActiveSetup = @{
+        Label  = 'Active Setup runs a program from outside Windows for every user who signs in'
+        Detect = { Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Active Setup\Installed Components' -ErrorAction SilentlyContinue | ForEach-Object {
+                $s = (Get-ItemProperty $_.PSPath -Name StubPath -ErrorAction SilentlyContinue).StubPath
+                if ($s -and $s -notmatch '(?i)^"?C:\\(Windows|Program Files)') { "$($_.PSChildName) -> $s" } } }
+        Fix    = { Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Active Setup\Installed Components' -ErrorAction SilentlyContinue | ForEach-Object {
+                $s = (Get-ItemProperty $_.PSPath -Name StubPath -ErrorAction SilentlyContinue).StubPath
+                if ($s -and $s -notmatch '(?i)^"?C:\\(Windows|Program Files)') { Remove-Item $_.PSPath -Recurse -Force; Ok "Removed Active Setup $($_.PSChildName)" } } }
+    }
+    RogueWsus = @{
+        Label  = 'Windows Update is pointed at a configured update server'
+        Detect = { $s = (Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate' -Name WUServer -ErrorAction SilentlyContinue).WUServer
+            $u = (Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU' -Name UseWUServer -ErrorAction SilentlyContinue).UseWUServer
+            if ($s) { "WUServer = $s" }; if ($u -eq 1) { 'UseWUServer = 1' } }
+        Fix    = { Remove-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate' -Name WUServer -ErrorAction SilentlyContinue
+            if (Test-Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU') { Set-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU' -Name UseWUServer -Value 0 -Type DWord }
+            Ok 'Windows Update no longer uses a configured update server' }
+    }
+    GppHistory = @{
+        Label  = 'A cached Group Policy preference still holds an encrypted password (cpassword)'
+        Detect = { Get-ChildItem 'C:\Windows\SYSVOL','C:\ProgramData\Microsoft\Group Policy\History' -Recurse -Filter *.xml -Force -ErrorAction SilentlyContinue | Where-Object { Select-String -LiteralPath $_.FullName -Pattern 'cpassword="' -Quiet } | ForEach-Object { $_.FullName } }
+        Fix    = { Get-ChildItem 'C:\Windows\SYSVOL','C:\ProgramData\Microsoft\Group Policy\History' -Recurse -Filter *.xml -Force -ErrorAction SilentlyContinue | Where-Object { Select-String -LiteralPath $_.FullName -Pattern 'cpassword="' -Quiet } | ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force; Ok "Removed Group Policy preference $($_.FullName)" } }
+    }
+    AdminSshKey = @{
+        Label  = 'An SSH key in the administrators authorized-keys file is not a local account'
+        Detect = { $p = 'C:\ProgramData\ssh\administrators_authorized_keys'; if (Test-Path -LiteralPath $p) {
+                $names = @(Get-LocalUser -ErrorAction SilentlyContinue | ForEach-Object Name)
+                Get-Content -LiteralPath $p | Where-Object { $_ -match '\S' -and $_ -notmatch '^\s*#' } | ForEach-Object {
+                    $who = ($_ -split '\s+')[-1]; $name = ($who -split '@')[0]
+                    if ($names -notcontains $name) { $_ } } } }
+        Fix    = { $p = 'C:\ProgramData\ssh\administrators_authorized_keys'; $names = @(Get-LocalUser -ErrorAction SilentlyContinue | ForEach-Object Name)
+            $keep = @(Get-Content -LiteralPath $p | Where-Object { $who = ($_ -split '\s+')[-1]; $name = ($who -split '@')[0]; $_ -match '^\s*#' -or $names -contains $name })
+            if ($keep) { Set-Content -LiteralPath $p -Value $keep -Encoding ascii } else { Remove-Item -LiteralPath $p -Force }
+            Ok 'Removed SSH keys for accounts that are not local users' }
+    }
+    PsPolicy = @{
+        Label  = 'Group Policy sets the PowerShell execution policy to Bypass or Unrestricted'
+        Detect = { $v = (Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\PowerShell' -Name ExecutionPolicy -ErrorAction SilentlyContinue).ExecutionPolicy; if ($v -match '(?i)^(Bypass|Unrestricted)$') { "ExecutionPolicy = $v" } }
+        Fix    = { Set-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\PowerShell' -Name ExecutionPolicy -Value RemoteSigned -Type String; Ok 'PowerShell execution policy set to RemoteSigned' }
     }
 }
 
