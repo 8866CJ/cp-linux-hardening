@@ -249,6 +249,10 @@ for f in /etc/ld.so.conf.d/*.conf; do
 done
 # message-of-the-day scripts run as root at every SSH and console sign-in.
 for f in /etc/update-motd.d/*; do [[ -f $f ]] && ! owned "$f" && hook_case "motd script" "$f" '.'; done
+# A line in the skeleton home that runs a program from no package is copied into every new account.
+for f in /etc/skel/.[!.]* /etc/skel/.bashrc /etc/skel/.profile /etc/skel/.bash_profile; do
+  [[ -f $f ]] && hook_case "skeleton startup" "$f" '.'
+done
 # Desktop autostart entries (system-wide and per user) run at every graphical sign-in.
 for f in /etc/xdg/autostart/*.desktop /home/*/.config/autostart/*.desktop /root/.config/autostart/*.desktop; do
   [[ -f $f ]] || continue; owned "$f" && continue; is_protected_path "$f" && continue

@@ -5,6 +5,7 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 ## Pending
 
 - Windows (CP-Extras): Active Setup is a finding only when StubPath is a path outside Windows. A built-in token with no path (`U`, `/UserInstall`) is left alone, so naming ActiveSetup in Fix no longer removes stock components.
+- Linux: an obvious password is changed, not only reported. SUID or SGID on a program outside the usual set is removed even when a package owns it. A file capability that can become root (cap_setuid and the same class) is cleared. A skeleton startup line that runs a program from no package is disabled. forensics-answer.py also answers a browser upload host, a host hidden in an autostart command, a bank number in local mail, a package from the compressed apt history, and a file opened from removable media.
 
 ## History
 
