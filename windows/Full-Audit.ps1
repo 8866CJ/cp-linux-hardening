@@ -493,7 +493,7 @@ $lu = Get-LocalUser | Where-Object { $_.Enabled -and $_.PasswordLastSet }
 $lu | Group-Object { $_.PasswordLastSet.ToString('yyyy-MM-dd HH:mm:ss') } | Where-Object Count -gt 1 | ForEach-Object { W "  set together $($_.Name): $(($_.Group | ForEach-Object Name) -join ', ')" }
 W '  --- Event logs: cleared logs, disabled logs, audit-policy changes'
 foreach ($q in @(@{ LogName = 'Security'; Id = 1102 }, @{ LogName = 'System'; Id = 104 }, @{ LogName = 'Security'; Id = 4719 })) {
-    Get-WinEvent -FilterHashtable $q -MaxEvents 5 | ForEach-Object { W "  $($q.LogName) $($_.Id) $($_.TimeCreated) $(($_.Message -split "`n")[0])"; F "Event $($_.Id) in $($q.LogName) at $($_.TimeCreated): $(($_.Message -split "`n")[0])" }
+    Get-WinEvent -FilterHashtable $q -ErrorAction SilentlyContinue | ForEach-Object { W "  $($q.LogName) $($_.Id) $($_.TimeCreated) $(($_.Message -split "`n")[0])"; F "Event $($_.Id) in $($q.LogName) at $($_.TimeCreated): $(($_.Message -split "`n")[0])" }
 }
 Get-WinEvent -ListLog * | Where-Object { -not $_.IsEnabled -and $_.LogName -match 'PowerShell|Sysmon|TaskScheduler/Operational|Windows Defender|Security-Auditing|TerminalServices' } | ForEach-Object { F "Event log disabled: $($_.LogName)" }
 

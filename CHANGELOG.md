@@ -8,6 +8,10 @@ Nothing pending on main.
 
 ## History
 
+### 2026-12-17
+
+- The read-only audit no longer stops early. `recon.sh` hashes every packaged file, and the FreeBSD full audit and Windows Full-Audit no longer cap the file, password, package, and event-log searches. A semi-finals pass takes as long as the image needs.
+
 ### 2026-12-16
 
 - Windows (CyberPatriot-Toolkit): the Group Policy file cleanup keeps a Defender exclusion for the scoring engine (CyberPatriot, CCSClient, Bluefire) instead of removing every policy exclusion. Finding F-WIN-POLEXCL from the independent test suite.
