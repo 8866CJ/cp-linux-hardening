@@ -4,7 +4,7 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 
-Nothing pending on main.
+- Linux, FreeBSD and Windows: the persistence sweep now covers hook directories and registry values it used to skip. Linux removes an unpackaged script in networkd-dispatcher, if-up.d, NetworkManager and dhclient hooks, systemd sleep and shutdown, pm-utils, logrotate, rsyslog, sshrc, and a modprobe install/remove that runs an unpackaged program; it comments an LD_PRELOAD or LD_LIBRARY_PATH that names an unpackaged file or a temp or hidden directory, and clears a file capability on an unpackaged program. FreeBSD removes an unpackaged libmap drop-in and a newsyslog drop-in that runs an unpackaged program, and comments a pam_exec of an unpackaged program, a hosts.allow twist/spawn of one, and a login.access grant of + : ALL : ALL. The stock hosts.allow "ALL : ALL : allow" line is left in place. Windows (CyberPatriot-Toolkit, CP-Extras, Full-Audit) reports and clears an AeDebug debugger that is not a Windows post-mortem debugger, a print processor other than winprint.dll, and an IFEO VerifierDlls value.
 
 ## History
 
