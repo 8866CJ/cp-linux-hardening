@@ -225,7 +225,7 @@ done <"$TMPD/userfiles"
 info "-- disguised files (content says audio/video/archive/executable, the name does not)"
 if command -v file >/dev/null; then
   awk -F'\t' '$1 > 20000 {print $2}' "$TMPD/userfiles" | grep -viE "$MEDIA_RE|$ARCH_RE|$IMG_RE|/\.mozilla/|/\.cache/|/\.config/|\.(so|so\.[0-9.]+|pdf|odt|docx|xlsx|pptx|ttf|otf|woff2?|sqlite|db|json|svg|ico|gz|bz2|xz|zst|whl|pyc)$" |
-    head -4000 | while IFS= read -r p; do
+    while IFS= read -r p; do
       mt=$(file -b --mime-type "$p" 2>/dev/null)
       case $mt in
         audio/*|video/*) flag 1 "media content under another name ($mt): $p" ;;
@@ -238,7 +238,7 @@ info "-- files that look like they hold passwords"
 # Regular files only, under 2 MB: grep -r opens FIFOs too and blocked on one in a round for over 40 minutes.
 find /usr/home /home /root /srv /usr/local/www /opt /tmp /var/tmp \( -name .cache -o -name .mozilla -o -name .config -o -name .local \) -prune -o \
     -type f -size -2M ! -name '*.js' ! -name '*.css' ! -name '*.php' ! -name '*.html' -print0 2>/dev/null |
-  timeout 300 xargs -0 grep -lIiE '(password|passwd|pwd|secret|api[_-]?key)[[:space:]]*[:=][[:space:]]*[^[:space:]]{4,}' 2>/dev/null | sort -u | head -30 |
+  xargs -0 grep -lIiE '(password|passwd|pwd|secret|api[_-]?key)[[:space:]]*[:=][[:space:]]*[^[:space:]]{4,}' 2>/dev/null | sort -u |
   while IFS= read -r f; do is_protected_path "$f" || flag 2 "file with what looks like a password: $f"; done
 
 # ===================================================================================================================
@@ -282,7 +282,7 @@ done
 if (( ! PKGBASE && ! NONET )) && command -v freebsd-update >/dev/null; then
   if nc -z -w 5 update.FreeBSD.org 80 >/dev/null 2>&1; then
     info "-- freebsd-update IDS: every base file against the release's SHA256 hashes (up to 15 minutes)"
-    PAGER=cat timeout 900 freebsd-update --not-running-from-cron IDS </dev/null >"$TMPD/ids" 2>&1
+    PAGER=cat freebsd-update --not-running-from-cron IDS </dev/null >"$TMPD/ids" 2>&1
     ids_parse <"$TMPD/ids" | while IFS=$'\t' read -r p w; do
       case $p in /etc/*|/var/*|/root/*|/.cshrc|/.profile|/boot/loader.conf|/boot/device.hints|/usr/share/zoneinfo/*|/boot/kernel/linker.hints|/usr/share/locale/*) line "IDS: $p ($w)"; continue ;; esac
       is_protected_path "$p" && continue
@@ -317,7 +317,7 @@ done <"$TMPD/pkgs"
 info "pkg history in /var/log/messages (rotations included):"
 for f in $(log_family /var/log messages); do logcat "$f"; done | grep -E 'pkg(-static)?\[[0-9]+\]: .*(installed|deinstalled|upgraded|reinstalled)' | tail -n 60 | show
 info "-- pkg check -s -a: package files that no longer match their checksum"
-timeout 1200 pkg check -s -a 2>&1 | grep -iE 'checksum mismatch|missing file' | while IFS= read -r l; do
+pkg check -s -a 2>&1 | grep -iE 'checksum mismatch|missing file' | while IFS= read -r l; do
   p=$(grep -oE '/[^ ]+' <<<"$l" | head -1)
   is_protected_path "$p" && continue
   case $p in */bin/*|*/sbin/*|*/lib/*.so*|*/libexec/*|/usr/local/etc/rc.d/*|*/pam_*) flag 1 "packaged program or library was changed: $l" ;;

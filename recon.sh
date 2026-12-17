@@ -51,24 +51,15 @@ while read -r t p; do
       /etc/*|/usr/*|/boot/*|/root/*|/opt/*) flag 2 "not from any package, changed after the install: $p" ;;
     esac
   fi
-done < <(tail -n 4000 "$TMPD/changed" | sort -rn | head -n 600 | sort -n)
+done <"$TMPD/changed"
 (( n )) || ok "no unpackaged file changed after the install"
 cut -d' ' -f2- "$TMPD/changed" >>"$CP_LOG"
 
 # ---------------------------------------------------------------------------------------------------------------
-section "R2 Package files that differ from the package (conffiles; dpkg --verify of the security packages)"
-# A full dpkg --verify hashes every packaged file: 30 minutes on a busy desktop VM. By default: every conffile
-# against its recorded md5 (fast, finds the edited configs), plus a full verify of the packages that guard logins and
-# privileges, capped at 5 minutes. --deep verifies everything.
-if (( DEEP )); then
-  dpkg --verify 2>/dev/null >"$TMPD/verify.raw"
-else
-  dpkg-query -W -f='${Conffiles}\n' 2>/dev/null | awk 'NF>=2 && $NF!="obsolete" && $NF!="newconffile" {print $2"  "$1}' |
-    md5sum -c --quiet 2>/dev/null | awk -F': ' '$2 ~ /FAILED$/ && $2 !~ /open or read/ {print "??5?????? c "$1}' >"$TMPD/verify.raw"
-  SECPKGS=(sudo passwd login libpam-modules libpam-modules-bin libpam-runtime openssh-server openssh-client coreutils util-linux procps bash dash cron systemd libc-bin)
-  mapfile -t sp < <(for p in "${SECPKGS[@]}"; do dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q 'ok installed' && echo "$p"; done)
-  (( ${#sp[@]} )) && timeout 300 dpkg --verify "${sp[@]}" 2>/dev/null | grep -v ' c /' >>"$TMPD/verify.raw"
-fi
+section "R2 Package files that differ from the package (dpkg --verify of every installed package)"
+# Hash every packaged file. On a desktop image this is about half an hour and it is not cut short: a semi-finals
+# audit that stops at five minutes misses replaced programs. --deep also diffs edited conffiles against the stock .deb.
+dpkg --verify 2>/dev/null >"$TMPD/verify.raw"
 grep -v '^??5?????? c /etc/\(apt/apt.conf.d/\|default/grub\|motd\)' "$TMPD/verify.raw" >"$TMPD/verify"
 while read -r flags kind path; do
   [[ -z $path ]] && path=$kind
@@ -296,9 +287,9 @@ chk /boot/grub/grub.cfg 600; chk /etc/ssh/sshd_config 644 root:root; chk /etc/cr
 for f in /etc/postfix/main.cf /etc/apache2/apache2.conf /etc/samba/smb.conf /etc/vsftpd.conf /etc/mysql/my.cnf /etc/login.defs /etc/pam.d/common-auth /etc/pam.d/common-password; do chk "$f" 644; done
 find / -xdev -type f -perm -4000 2>/dev/null | while read -r f; do is_pkg_file "$f" || flag 1 "SUID file from no package: $f"; done
 for h in /home/*; do [[ -d $h ]] && { m=$(stat -c %a "$h"); (( 8#$m & 8#007 )) && flag 2 "home directory $h is mode $m"; }; done
-find / -xdev \( -nouser -o -nogroup \) -not -path '/proc/*' 2>/dev/null | head -20 | while read -r f; do flag 3 "file with no owner: $f"; done
+find / -xdev \( -nouser -o -nogroup \) -not -path '/proc/*' 2>/dev/null | while read -r f; do flag 3 "file with no owner: $f"; done
 grep -D skip -rlIiE '(password|passwd|pwd)[[:space:]]*[:=][[:space:]]*[^[:space:]]{4,}' /home /root /srv /var/www /opt 2>/dev/null \
-  --exclude-dir=.cache --exclude-dir=.mozilla --exclude-dir=.config --exclude='*.js' --exclude='*.css' --exclude='*.php' | head -20 | while read -r f; do
+  --exclude-dir=.cache --exclude-dir=.mozilla --exclude-dir=.config --exclude='*.js' --exclude='*.css' --exclude='*.php' | while read -r f; do
   is_protected_path "$f" || flag 2 "file with what looks like a password: $f"
 done
 [[ -e /etc/ld.so.preload ]] && flag 1 "/etc/ld.so.preload exists: $(cat /etc/ld.so.preload)"

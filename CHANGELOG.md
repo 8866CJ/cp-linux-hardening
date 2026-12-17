@@ -11,6 +11,7 @@ Nothing pending on main.
 ### 2026-12-17
 
 - Linux: an account with a blank shadow password is locked (`passwd -l`), not only reported. An easy image stayed short of full marks because the script noticed the blank password and left it.
+- The read-only audit no longer stops early. `recon.sh` hashes every packaged file, and the FreeBSD full audit and Windows Full-Audit no longer cap the file, password, package, and event-log searches. A semi-finals pass takes as long as the image needs.
 
 ### 2026-12-16
 
