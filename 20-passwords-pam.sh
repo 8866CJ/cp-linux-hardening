@@ -255,13 +255,26 @@ while read -r u; do
   fix "chage -M $PASS_MAX_DAYS $u (was ${max:-unset})" chage -M "$PASS_MAX_DAYS" "$u"
 done < <(human_users)
 
-# ---------- weak password check (report only) ----------
+# ---------- weak password check ----------
+# An obvious guess is changed, not only reported. SET_PASSWORDS wins when that user is listed.
+# Otherwise a random password is set and not printed. Option WEAK_FIX. The account you are
+# logged in as is left alone.
+chpasswd_user() { printf '%s:%s\n' "$1" "$2" | chpasswd; }
 section "Obviously weak passwords (tries 4 guesses per user; can take a minute)"
 while read -r u; do
   for guess in "$u" password 123456 changeme; do
     if pw_matches "$u" "$guess"; then
       if is_self "$u"; then info "$u (you) has the password '$guess' - the README says you need not change it"
-      else report "$u has the password '$guess' - add a strong one to SET_PASSWORDS"; fi
+      elif [[ ${WEAK_FIX,,} == no ]]; then report "$u has an obvious password - add a strong one to SET_PASSWORDS"
+      elif ! is_apply; then would "set a strong password for $u (it is one of the four obvious guesses)"
+      elif forensics_gate "change the password of $u"; then
+        np=""
+        if (( ${#SET_PASSWORDS[@]} )); then
+          for e in "${SET_PASSWORDS[@]}"; do [[ ${e%%:*} == "$u" ]] && np=${e#*:}; done
+        fi
+        if [[ -z $np ]]; then np=$(tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 20); fi
+        fix "set a strong password for $u (it was an obvious guess)" chpasswd_user "$u" "$np"
+      fi
       break
     fi
   done

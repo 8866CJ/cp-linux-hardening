@@ -62,7 +62,7 @@ while IFS= read -r -d '' d; do
   report "world-writable directory without the sticky bit: $d ($(stat -c %a "$d"))"
 done < <(find / -xdev -type d -perm -0002 ! -perm -1000 -print0 2>/dev/null)
 
-section "SUID / SGID programs outside the usual set (report only)"
+section "SUID / SGID programs outside the usual set"
 # Usual set for Ubuntu 22.04/24.04 and Mint 21 desktops. NOT verified against a clean image: expect a few false alarms.
 USUAL=" /usr/bin/sudo /usr/bin/su /usr/bin/passwd /usr/bin/chsh /usr/bin/chfn /usr/bin/gpasswd /usr/bin/newgrp
  /usr/bin/mount /usr/bin/umount /usr/bin/fusermount /usr/bin/fusermount3 /usr/bin/pkexec /usr/bin/chage /usr/bin/expiry
@@ -83,11 +83,26 @@ while IFS= read -r -d '' f; do
       if [[ ${SUID_FIX,,} != no ]]; then fix "remove SUID/SGID from $f ($(stat -c %A "$f")): a shell or tool with root rights" chmod u-s,g-s "$f"
       else report "DANGEROUS SUID/SGID: $f ($(stat -c %A "$f")) - remove the bit: chmod u-s,g-s $f"; fi ;;
     *)
-      # A SUID/SGID file that no package owns is a planted root shell or helper (often a renamed shell copy).
-      if [[ -z $owner && ${SUID_FIX,,} != no ]]; then fix "remove SUID/SGID from $f ($(stat -c %A "$f"); belongs to no package)" chmod u-s,g-s "$f"
+      # Not in the usual set: a packaged tool given SUID (taskset, and the same class) is removed too.
+      if [[ ${SUID_FIX,,} != no ]]; then fix "remove SUID/SGID from $f ($(stat -c %A "$f"); not in the usual set, package: ${owner:-none})" chmod u-s,g-s "$f"
       else report "unusual SUID/SGID: $f ($(stat -c %A "$f"), package: ${owner:-NONE}) - if it should not have it: chmod u-s,g-s $f"; fi ;;
   esac
 done < <(find / -xdev \( -perm -4000 -o -perm -2000 \) -type f -print0 2>/dev/null)
+
+section "File capabilities that can become root"
+# ping keeps cap_net_raw. cap_setuid and the same class let any user become root, including on a packaged python.
+if command -v getcap >/dev/null 2>&1; then
+  while IFS= read -r line; do
+    [[ $line == *cap_setuid* || $line == *cap_setgid* || $line == *cap_sys_admin* || $line == *cap_dac_override* || $line == *cap_dac_read_search* || $line == *cap_sys_ptrace* || $line == *cap_setfcap* ]] || continue
+    capfile=${line%% *}
+    [[ -f $capfile ]] || continue
+    is_protected_path "$capfile" && continue
+    report "file capability that can become root: $line"
+    [[ ${SUID_FIX,,} == no ]] && continue
+    if ! is_apply; then would "remove the file capability on $capfile"
+    elif forensics_gate "setcap -r $capfile"; then fix "remove the file capability on $capfile" setcap -r -- "$capfile"; fi
+  done < <(getcap -r /usr /bin /sbin /opt /home 2>/dev/null || true)
+fi
 
 section "Files with no owner (report only)"
 # -prune: report the top of an ownerless tree once, not every file inside it.
